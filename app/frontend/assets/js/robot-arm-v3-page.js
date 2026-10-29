@@ -2005,7 +2005,7 @@
     if (lim) {
       lim.addEventListener('change', async function () {
         var want = Number(lim.value);
-        if (!(want >= 2 && want <= 250)) { lim.value = speedLimitMax; showMsg('Limit must be 2 to 250 mm/s', true); return; }
+        if (!(want >= 2 && want <= 500)) { lim.value = speedLimitMax; showMsg('Limit must be 2 to 500 mm/s', true); return; }
         if (want > speedLimitMax && !window.confirm('Raise the speed limit to ' + want + ' mm/s?\n\nThis applies to web moves and PLC auto-move. Keep the E-stop within reach.')) {
           lim.value = speedLimitMax;
           return;

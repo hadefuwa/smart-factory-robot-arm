@@ -731,7 +731,7 @@ def _seed_joint_angles_from_last_status() -> Optional[List[float]]:
 # hard ceiling. It used to be a fixed 60.
 PLC_AUTO_MOVE_SPEED_MIN_MM_PER_SEC = 2
 PLC_AUTO_MOVE_SPEED_MAX_MM_PER_SEC = 100          # default limit
-PLC_AUTO_MOVE_SPEED_HARD_MAX_MM_PER_SEC = 250     # the limit can't be set above this
+PLC_AUTO_MOVE_SPEED_HARD_MAX_MM_PER_SEC = 500     # the limit can't be set above this
 PLC_AUTO_MOVE_STEP_MM = 2.0
 # The bridge sends one waypoint every max(20 ms, stepMm / speed). With a fixed
 # 2 mm step that caps it at 100 mm/s whatever is requested, so the step grows
