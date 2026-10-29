@@ -2850,10 +2850,17 @@ def send_robot_arm_command(command_payload: Dict[str, Any]) -> Dict[str, Any]:
         ws.send(json.dumps(command_payload))
         result = None
         original_timeout = ws.gettimeout()
+        drain_deadline = None
         try:
             for _ in range(50):  # generous cap; broadcasts are ~20ms apart
                 if result is not None:
-                    ws.settimeout(0.05)  # draining backlog — don't wait for a new one
+                    # Draining backlog — only take what is already queued. A 50ms wait never
+                    # expires while the bridge broadcasts every ~20ms (each call took 1-5s).
+                    if drain_deadline is None:
+                        drain_deadline = time.time() + 0.25
+                    elif time.time() > drain_deadline:
+                        break
+                    ws.settimeout(0.005)
                 try:
                     raw_response = ws.recv()
                 except Exception:
