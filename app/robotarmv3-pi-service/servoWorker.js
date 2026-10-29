@@ -203,6 +203,24 @@ let lastTorqueHeartbeatAt = 0;
 // startServo() calls before every move if used for this check.
 const servoTorqueEnabled  = new Array(JOINT_COUNT).fill(true);
 
+// LOCAL PATCH (SF2): collision stop. A servo reporting overload means the arm
+// has hit something or is stalled; the servo's own protection only drops it to
+// ~20% torque, so it sags/falls while the rest of a path keeps running. We cut
+// torque on every joint, abort the path (via the parent) and LATCH: moveJoint
+// and torque-on are refused until clearCollision, because moveJoint otherwise
+// re-enables torque by itself. See LOCAL_PATCHES.md.
+let collisionLatch = null;   // { joint, reason, at } while latched
+async function collisionStop(jointNum, reason) {
+    if (collisionLatch) return;
+    collisionLatch = { joint: jointNum, reason, at: Date.now() };
+    log(`[COLLISION] Joint ${jointNum}: ${reason} - cutting torque on all joints and latching`, true);
+    try { process.send({ type: 'collisionStop', joint: jointNum, reason, at: collisionLatch.at }); } catch (_) {}
+    for (let i = 0; i < servoTorqueEnabled.length; i++) servoTorqueEnabled[i] = false;
+    cachedTorqueEnabled = false;
+    await Promise.allSettled(servos.map(async (sv) => { if (sv) await sv.stopServo(); }));
+    log('[COLLISION] torque off on all joints');
+}
+
 const diag = {
     startedAt: Date.now(),
     busTickIntervalMs: STATUS_POLL_INTERVAL_MS,
@@ -480,6 +498,7 @@ async function refreshAllJointStatusSyncRead() {
         } else {
             const errMsg = result.reason && result.reason.message ? result.reason.message : String(result.reason);
             const isThermal = errMsg.toLowerCase().includes('temperature');
+            if (result.reason && result.reason.isOverload) collisionStop(jointNum, 'servo overload');
             servoConsecFails[jointIndex]++;
             if (isThermal) {
                 servoBackoffUntilMs[jointIndex] = Date.now() + SERVO_THERMAL_BACKOFF_DURATION_MS;
@@ -539,6 +558,7 @@ async function refreshSingleJointStatusFromBus(jointIndex) {
         jointStatusCache[jointIndex] = { joint: jointNum, available: true, ...status, stepPosition: status.position, readStale: false, lastGoodAt: Date.now() };
     } catch (error) {
         const isThermal = error.message && error.message.toLowerCase().includes('temperature');
+        if (error && error.isOverload) collisionStop(jointNum, 'servo overload');
         servoConsecFails[jointIndex]++;
         const nowFail = Date.now();
         const recentFails = servoRecentFailTimes[jointIndex];
@@ -1043,6 +1063,10 @@ async function handleBusCommand(clientId, data) {
             const angle      = data.angle;
             const moveSpeed  = (typeof data.speed === 'number' && !isNaN(data.speed) && data.speed >= 0) ? data.speed : 1500;
 
+            if (collisionLatch) {
+                reply({ type: 'error', message: `Collision latch active (joint ${collisionLatch.joint}: ${collisionLatch.reason}). Clear it before moving.`, collisionLatched: true });
+                return;
+            }
             log(`[MOVE] joint=${data.joint} angle=${angle} speed=${moveSpeed} torqueTracked=${servoTorqueEnabled[jointIndex]} servoSlot=${servos[jointIndex] !== null ? 'present' : 'null'}`);
 
             if (jointIndex < 0 || jointIndex >= servos.length) {
@@ -1082,6 +1106,7 @@ async function handleBusCommand(clientId, data) {
                 reply({ type: 'success', message: `Servo ${data.joint} moving to ${angle}° at ${moveSpeed} step/s` });
             } catch (error) {
                 log(`[MOVE] joint=${data.joint} FAILED after ${Date.now() - moveStart}ms: ${formatCommandError(error)}`, true);
+                if (error && error.isOverload) collisionStop(data.joint, 'servo overload');
                 reply({ type: 'error', message: `Failed to move joint ${data.joint}: ${formatCommandError(error)}`, servoFault: !!(error && error.isOverload), joint: data.joint });
             }
             break;
@@ -1184,6 +1209,10 @@ async function handleBusCommand(clientId, data) {
 
         case 'setTorqueAll': {
             const torqueEnabled = data.enabled !== false;
+            if (torqueEnabled && collisionLatch) {
+                reply({ type: 'error', message: `Collision latch active (joint ${collisionLatch.joint}: ${collisionLatch.reason}). Clear it before enabling torque.`, collisionLatched: true });
+                return;
+            }
             log(`[TORQUE] setTorqueAll enabled=${torqueEnabled}`);
             try {
                 if (cachedTorqueEnabled === torqueEnabled) {
@@ -1577,6 +1606,24 @@ async function handleBusCommand(clientId, data) {
         case 'toolReset': {
             try { await requireEndTool().resetTool(); reply({ type: 'success', message: 'Tool reset command sent' }); }
             catch (e) { reply({ type: 'error', message: 'Failed to reset tool: ' + e.message }); }
+            break;
+        }
+
+        case 'simulateCollision': {
+            // Test hook: runs the real collision path (torque off, latch, alerts) without a real overload.
+            await collisionStop(Number(data.joint) || 1, 'simulated overload (test)');
+            reply({ type: 'success', message: 'Simulated collision: torque cut and latched' });
+            break;
+        }
+
+        case 'clearCollision': {
+            const was = collisionLatch;
+            collisionLatch = null;
+            if (was) {
+                log(`[COLLISION] latch cleared (was joint ${was.joint}: ${was.reason}). Torque stays off until enabled.`, true);
+                try { process.send({ type: 'collisionCleared' }); } catch (_) {}
+            }
+            reply({ type: 'success', message: was ? 'Collision latch cleared. Torque is still off; enable it when the arm is clear.' : 'No collision latch was set' });
             break;
         }
 

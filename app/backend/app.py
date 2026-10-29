@@ -389,6 +389,7 @@ plc_auto_backend_state = {
     'error_backoff_until': 0.0,     # Skip sends until this timestamp (exponential, capped)
     'gated_reason': None,           # None when loop is active; 'no_command' / 'dead_bus' when skipping
     'no_command_since': 0.0,        # time.time() when we first saw zero command bits (0 = currently commanded)
+    'route': None,                  # Planned waypoints for the current PLC target (see _next_route_waypoint)
 }
 PLC_AUTO_TARGET_TOLERANCE_MM = 20
 PLC_AUTO_RESEND_INTERVAL_S = 2.0
@@ -415,12 +416,77 @@ PLC_AUTO_NO_COMMAND_GRACE_S = 1.0
 # routing via a known-clear waypoint is a real safety requirement, not
 # optional tuning. Coordinates are this arm's actual measured home pose
 # (hand-positioned, read back via forward kinematics), not the old arm's.
-PLC_AUTO_HOME_WAYPOINT = {'x': 6.8, 'y': -99.1, 'z': 94.1}  # re-measured 2026-09-09, operator-set to avoid a physical collision
-PLC_AUTO_HOME_WAYPOINT_TOLERANCE_MM = 60
+#
+# Taught positions, hand-guided on 2026-10-28 on Ben's 013a1a9 URDF (mount-face
+# TCP, no end tool; J6 roll does not change them). Override per key in
+# config.json -> robot_arm.taught_positions. The stations are approached from
+# a clear "above" point and left the same way: lift, home, above, down.
+_TAUGHT_POSITIONS_DEFAULT = {
+    'home':             {'x': 98.8,  'y': 3.9,    'z': 374.7},
+    'pickup_above':     {'x': 161.8, 'y': 101.0,  'z': 316.1},
+    'pickup':           {'x': 195.6, 'y': 109.0,  'z': 185.4},
+    'pallet_above':     {'x': 195.8, 'y': -12.0,  'z': 329.5},
+    'pallet':           {'x': 206.7, 'y': 4.4,    'z': 237.2},
+    'inspection_above': {'x': -5.5,  'y': 236.8,  'z': 240.5},
+    'inspection':       {'x': -6.2,  'y': 253.0,  'z': 225.6},
+}
+# PLC station -> (taught "above" point, taught working point) and how far
+# (XY, mm) from the working point the arm still counts as being at that
+# station. The pallet radius covers the per-cube grid offsets the PLC adds.
+_ROUTE_STATIONS = {
+    'pickup':     ('pickup_above', 'pickup', 60),
+    'pallet':     ('pallet_above', 'pallet', 90),
+    'quarantine': ('inspection_above', 'inspection', 60),
+}
+PLC_AUTO_HOME_WAYPOINT_TOLERANCE_MM = 30
+
+
+def _taught_point(name: str) -> Dict[str, float]:
+    """Return a taught position as {'x','y','z'}, config overriding defaults."""
+    try:
+        override = ((load_config().get('robot_arm') or {}).get('taught_positions') or {}).get(name)
+        if isinstance(override, dict):
+            return {k: float(override[k]) for k in ('x', 'y', 'z')}
+    except (TypeError, ValueError, KeyError):
+        pass
+    return dict(_TAUGHT_POSITIONS_DEFAULT[name])
 plc_manual_override_state = {
     'until': 0.0,
     'source': None,
 }
+
+# Manual Override is a maintenance mode, so it must survive a service restart:
+# a restart (deploy, crash, reboot) must never quietly hand the arm back to the
+# PLC while someone is working on it. The deadline is written to disk on every
+# change and reloaded at startup; once it has passed it simply expires.
+MANUAL_OVERRIDE_STATE_PATH = os.path.join(LOCAL_CONFIG_DIR, 'manual_override.json')
+
+
+def _save_manual_override_state() -> None:
+    try:
+        os.makedirs(LOCAL_CONFIG_DIR, exist_ok=True)
+        tmp_path = MANUAL_OVERRIDE_STATE_PATH + '.tmp'
+        with open(tmp_path, 'w') as f:
+            json.dump({'until': plc_manual_override_state.get('until') or 0.0,
+                       'source': plc_manual_override_state.get('source')}, f)
+        os.replace(tmp_path, MANUAL_OVERRIDE_STATE_PATH)
+    except OSError:
+        pass  # in-memory state still applies; only restart persistence is lost
+
+
+def _load_manual_override_state() -> None:
+    try:
+        with open(MANUAL_OVERRIDE_STATE_PATH, 'r') as f:
+            saved = json.load(f)
+        until = float(saved.get('until') or 0.0)
+        if until > time.time():
+            plc_manual_override_state['until'] = until
+            plc_manual_override_state['source'] = saved.get('source') or 'web'
+    except (OSError, ValueError, TypeError):
+        pass
+
+
+_load_manual_override_state()
 
 # Safety interlock state: tracks whether we have already sent torque-off for the
 # current unsafe condition so we don't spam the bridge every 300 ms.
@@ -506,32 +572,132 @@ def _target_position_reached(cache: Dict[str, Any], x: Any, y: Any, z: Any,
     return math.sqrt(dx * dx + dy * dy + dz * dz) <= tolerance_mm
 
 
-def _route_target_via_home(cache: Dict[str, Any], x: Any, y: Any, z: Any):
-    """Decide whether to go directly to the requested target or via the home
-    waypoint first. Returns (x, y, z) for the next physical move.
+def _xyz_tuple(p: Dict[str, float]):
+    return (p['x'], p['y'], p['z'])
 
-    Logic: if the arm is already at home OR already at the final target OR
-    the final target IS home, just go direct. Otherwise return the home
-    waypoint — the auto-move loop will reach it, the next tick will see the
-    arm is at home, and the final target will then be sent.
+
+def _dist3(a, b) -> float:
+    return math.sqrt((a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2 + (a[2] - b[2]) ** 2)
+
+
+def _classify_station(cache: Dict[str, Any], tx: float, ty: float) -> str:
+    """Which station is this move for: 'home', 'pickup', 'pallet',
+    'quarantine' or 'other' (an XYZ that matches no taught station).
+
+    The PLC holds one DB125 command bit per station; when exactly one is set
+    that decides it. With none or several set (the ladder's brief gaps
+    between steps) fall back to the taught station nearest the target XY.
     """
-    h = PLC_AUTO_HOME_WAYPOINT
-    home_tol = PLC_AUTO_HOME_WAYPOINT_TOLERANCE_MM
-    # Already at home? → go straight to the final target.
-    if _target_position_reached(cache, h['x'], h['y'], h['z'], tolerance_mm=home_tol):
-        return x, y, z
-    # Already (close enough to) the final target? → leave it, the rest of the
-    # loop will detect "reached" and stop.
-    if _target_position_reached(cache, x, y, z):
-        return x, y, z
-    # Final target IS the home waypoint (rounded match)? → no detour needed.
+    asserted = [s for s, key in (('home', 'db125_home_command'), ('pickup', 'db125_pickup_command'),
+                                 ('pallet', 'db125_pallet_command'), ('quarantine', 'db125_quarantine_command'))
+                if cache.get(key)]
+    if len(asserted) == 1:
+        return asserted[0]
+    best, best_d = 'other', None
+    candidates = [('home', _taught_point('home'), PLC_AUTO_HOME_WAYPOINT_TOLERANCE_MM)]
+    for st, (_above, low, radius) in _ROUTE_STATIONS.items():
+        candidates.append((st, _taught_point(low), radius))
+    for st, p, radius in candidates:
+        d = math.hypot(tx - p['x'], ty - p['y'])
+        if d <= radius and (best_d is None or d < best_d):
+            best, best_d = st, d
+    return best
+
+
+def _lift_waypoint(current):
+    """If the arm is low at a station (inside its XY radius and below its
+    'above' height), return the point straight up at that station's 'above'
+    height; otherwise None. Leaving a station always starts with this lift."""
+    best, best_d = None, None
+    for _st, (above, low, radius) in _ROUTE_STATIONS.items():
+        a, p = _taught_point(above), _taught_point(low)
+        d = math.hypot(current[0] - p['x'], current[1] - p['y'])
+        if d <= radius and current[2] < a['z'] - 5 and (best_d is None or d < best_d):
+            best, best_d = (current[0], current[1], a['z']), d
+    return best
+
+
+def _plan_route(current, station: str, final):
+    """Waypoints from `current` to `final` for `station`: lift clear of
+    whatever station the arm is at, hop via home, come to the station's
+    'above' point, then go down onto the target. `final` itself is the last
+    entry. For 'home' the PLC's own XYZ is ignored and the taught home used.
+
+    The 'above' point is the taught one shifted by however far the PLC target
+    is from the taught working point, so the pallet's per-cube X/Y offsets
+    carry over to its approach point.
+    """
+    home = _xyz_tuple(_taught_point('home'))
+    if station == 'home':
+        final = home
+    wps = []
+    lift = _lift_waypoint(current)
+    if lift:
+        wps.append(lift)
+    pos = lift or current
+
+    above = None
+    if station in _ROUTE_STATIONS:
+        a_name, low_name, _r = _ROUTE_STATIONS[station]
+        a, p = _taught_point(a_name), _taught_point(low_name)
+        above = (final[0] + a['x'] - p['x'], final[1] + a['y'] - p['y'], final[2] + a['z'] - p['z'])
+
+    # The home hop is skipped when the arm is already at home, or already at
+    # this target's own 'above' point (e.g. moving to the next pallet slot).
+    at_home = _dist3(pos, home) <= PLC_AUTO_HOME_WAYPOINT_TOLERANCE_MM
+    at_above = above is not None and _dist3(pos, above) <= PLC_AUTO_TARGET_TOLERANCE_MM
+    if station != 'home' and not at_home and not at_above:
+        wps.append(home)
+    if above is not None:
+        wps.append(above)
+    wps.append(tuple(final))
+
+    # Drop consecutive duplicates.
+    out = []
+    for w in wps:
+        if not out or _dist3(out[-1], w) > 5:
+            out.append(w)
+    return out
+
+
+def _next_route_waypoint(cache: Dict[str, Any], x: Any, y: Any, z: Any):
+    """Return the (x, y, z) the arm should move to next on the way to the PLC
+    target. A route is planned once per target (and again if the arm has been
+    moved away after finishing one), then each call advances past any
+    waypoint the arm has already reached.
+    """
     try:
-        if abs(float(x) - h['x']) <= 5 and abs(float(y) - h['y']) <= 5 and abs(float(z) - h['z']) <= 5:
-            return x, y, z
+        final = (float(x), float(y), float(z))
     except (TypeError, ValueError):
-        pass
-    # Otherwise route via home.
-    return h['x'], h['y'], h['z']
+        return x, y, z
+    current = _current_arm_xyz(cache)
+    station = _classify_station(cache, final[0], final[1])
+    key = (station,) + tuple(round(v) for v in final)
+
+    route = plc_auto_backend_state.get('route')
+    if current is None:
+        # No position to plan from: head for home, the one pose known to be clear.
+        return _xyz_tuple(_taught_point('home'))
+
+    done = route is not None and route['idx'] >= len(route['waypoints'])
+    if route is None or route['key'] != key or (done and _dist3(current, route['waypoints'][-1]) > PLC_AUTO_TARGET_TOLERANCE_MM):
+        wps = _plan_route(current, station, final)
+        route = {'key': key, 'waypoints': wps, 'idx': 0}
+        plc_auto_backend_state['route'] = route
+        log_event('auto_move', 'route_planned',
+                  f'{station}: {len(wps)} waypoint(s) from ({current[0]:.0f},{current[1]:.0f},{current[2]:.0f})',
+                  severity=SEVERITY_INFO, station=station, waypoints=[[round(v, 1) for v in w] for w in wps])
+
+    wps = route['waypoints']
+    while route['idx'] < len(wps) - 1:
+        wp = wps[route['idx']]
+        tol = PLC_AUTO_HOME_WAYPOINT_TOLERANCE_MM if wp == _xyz_tuple(_taught_point('home')) else PLC_AUTO_TARGET_TOLERANCE_MM
+        if _dist3(current, wp) > tol:
+            break
+        route['idx'] += 1
+    if route['idx'] >= len(wps) - 1 and _dist3(current, wps[-1]) <= PLC_AUTO_TARGET_TOLERANCE_MM:
+        route['idx'] = len(wps)
+    return wps[min(route['idx'], len(wps) - 1)]
 
 
 def _seed_joint_angles_from_last_status() -> Optional[List[float]]:
@@ -559,9 +725,35 @@ def _seed_joint_angles_from_last_status() -> Optional[List[float]]:
 # clipped an obstacle near the quarantine zone even before speed was a
 # factor. 12 mm/s (the default before this became PLC-adjustable) sits
 # comfortably inside this range.
+#
+# The upper bound is now operator-set: config robot_arm.speed_max_mm_per_sec
+# (the Speed limit box on the Positions tab), default below, never above the
+# hard ceiling. It used to be a fixed 60.
 PLC_AUTO_MOVE_SPEED_MIN_MM_PER_SEC = 2
-PLC_AUTO_MOVE_SPEED_MAX_MM_PER_SEC = 60
+PLC_AUTO_MOVE_SPEED_MAX_MM_PER_SEC = 100          # default limit
+PLC_AUTO_MOVE_SPEED_HARD_MAX_MM_PER_SEC = 250     # the limit can't be set above this
 PLC_AUTO_MOVE_STEP_MM = 2.0
+# The bridge sends one waypoint every max(20 ms, stepMm / speed). With a fixed
+# 2 mm step that caps it at 100 mm/s whatever is requested, so the step grows
+# with speed to hold the waypoint rate near this period (same bus load as the
+# old 60 mm/s / 2 mm setting).
+PLC_AUTO_MOVE_WAYPOINT_PERIOD_S = 0.033
+
+
+def _speed_limits():
+    """(min, max) mm/s for every Cartesian move, max from config."""
+    lo = PLC_AUTO_MOVE_SPEED_MIN_MM_PER_SEC
+    try:
+        hi = float((load_config().get('robot_arm') or {}).get('speed_max_mm_per_sec',
+                                                                PLC_AUTO_MOVE_SPEED_MAX_MM_PER_SEC))
+    except (TypeError, ValueError):
+        hi = PLC_AUTO_MOVE_SPEED_MAX_MM_PER_SEC
+    return lo, max(lo, min(PLC_AUTO_MOVE_SPEED_HARD_MAX_MM_PER_SEC, hi))
+
+
+def _clamp_speed(speed_mm_per_sec: float) -> float:
+    lo, hi = _speed_limits()
+    return max(lo, min(hi, speed_mm_per_sec))
 
 
 def _ik_and_move_to_xyz(x: float, y: float, z: float, speed_mm_per_sec: float,
@@ -585,14 +777,14 @@ def _ik_and_move_to_xyz(x: float, y: float, z: float, speed_mm_per_sec: float,
     if current_angles is None:
         return {'type': 'error', 'message': 'No joint-angle seed available yet (bridge status not fresh)'}
 
-    clamped_speed = max(PLC_AUTO_MOVE_SPEED_MIN_MM_PER_SEC,
-                         min(PLC_AUTO_MOVE_SPEED_MAX_MM_PER_SEC, speed_mm_per_sec))
+    clamped_speed = _clamp_speed(speed_mm_per_sec)
+    step_mm = max(PLC_AUTO_MOVE_STEP_MM, round(clamped_speed * PLC_AUTO_MOVE_WAYPOINT_PERIOD_S, 2))
 
     payload = {
         'command': 'executeLinearMove',
         'startAngles': current_angles,
         'targetPose': {'x': x, 'y': y, 'z': z},
-        'stepMm': PLC_AUTO_MOVE_STEP_MM,
+        'stepMm': step_mm,
         'speedMmPerSec': clamped_speed,
     }
     if orientation:
@@ -643,6 +835,11 @@ def _auto_move_gate_reason(cache: Dict[str, Any]) -> Any:
     if not bool((load_config().get('robot_arm') or {}).get('plc_auto_move_enabled', True)):
         return 'disabled'
 
+    # A servo overload (collision) cuts torque in the bridge and latches there;
+    # nothing may be commanded until an operator clears it.
+    if _collision_latch():
+        return 'collision'
+
     cmd_active = (
         bool(cache.get('db125_home_command', False))
         or bool(cache.get('db125_pickup_command', False))
@@ -674,6 +871,39 @@ def _auto_move_gate_reason(cache: Dict[str, Any]) -> Any:
     return None
 
 
+def _collision_latch() -> Optional[Dict[str, Any]]:
+    """The bridge's collision latch ({joint, reason, at}) from the last status,
+    or None. Set when a servo reports overload; torque is already cut."""
+    last = robot_arm_bridge_state.get('last_status')
+    c = last.get('collision') if isinstance(last, dict) else None
+    return c if isinstance(c, dict) else None
+
+
+def _plc_auto_status() -> Dict[str, Any]:
+    """Snapshot of the PLC auto-move loop for the Robot Arm page badge:
+    whether the config switch is on, why the loop is gated (if it is), and
+    how far through the current route it is."""
+    try:
+        enabled = bool((load_config().get('robot_arm') or {}).get('plc_auto_move_enabled', True))
+    except Exception:
+        enabled = False
+    gate = plc_auto_backend_state.get('gated_reason')
+    if not enabled:
+        gate = 'disabled'
+    collision = _collision_latch()
+    if collision:
+        gate = 'collision'
+    route = plc_auto_backend_state.get('route')
+    lo, hi = _speed_limits()
+    out = {'enabled': enabled, 'gate': gate, 'station': None, 'step': None, 'steps': None,
+           'speed_min': lo, 'speed_max': hi, 'collision': collision}
+    if route and not gate:
+        out['station'] = route['key'][0]
+        out['steps'] = len(route['waypoints'])
+        out['step'] = min(route['idx'] + 1, out['steps'])
+    return out
+
+
 def _apply_auto_move_gate(reason: Any) -> None:
     """Transition the auto-move loop into / out of the gated state.
 
@@ -694,6 +924,7 @@ def _apply_auto_move_gate(reason: Any) -> None:
         plc_auto_backend_state['consecutive_errors'] = 0
         plc_auto_backend_state['error_backoff_until'] = 0.0
         plc_auto_backend_state['last_sent_target_key'] = None
+        plc_auto_backend_state['route'] = None
         try:
             queue_invalid_target(False)
         except Exception:
@@ -785,11 +1016,10 @@ def plc_auto_backend_tick():
     if x_final is None or y_final is None or z_final is None:
         return
 
-    # Obstacle avoidance: route through home before reaching the actual target,
-    # unless we're already at home or already at the final target. The next
-    # tick re-evaluates and proceeds to the final target once the arm has
-    # reached home. See PLC_AUTO_HOME_WAYPOINT for why this exists.
-    x, y, z = _route_target_via_home(cache, x_final, y_final, z_final)
+    # Obstacle avoidance: lift clear of the current station, hop via home, come
+    # in from the target's "above" point and go down. One waypoint per tick; the
+    # next tick advances once the arm has reached it. See _plan_route.
+    x, y, z = _next_route_waypoint(cache, x_final, y_final, z_final)
     via_home = (x, y, z) != (x_final, y_final, z_final)
 
     target_key = '{}|{}|{}|{}'.format(x, y, z, speed)
@@ -903,7 +1133,7 @@ def plc_auto_backend_tick():
                         pass
                     if via_home:
                         log_event('auto_move', 'move_sent',
-                                  f'routing via HOME ({x},{y},{z}) en route to final ({x_final},{y_final},{z_final})',
+                                  f'routing via waypoint ({x},{y},{z}) en route to final ({x_final},{y_final},{z_final})',
                                   severity=SEVERITY_INFO,
                                   x=x, y=y, z=z, x_final=x_final, y_final=y_final, z_final=z_final,
                                   speed=speed, response_type=resp_type, via_home=True)
@@ -2563,7 +2793,8 @@ _ROBOT_ARM_EXPECTED_RESPONSE_TYPES = {
     'setSpeed': {'success'},
     'setSpeedAll': {'success'},
     'setAcceleration': {'success'},
-    'setJointCenter': {'success'},
+    'clearCollision': {'success'},
+    'simulateCollision': {'success'},
     'rescanServos': {'success'},
     'kinematicsLoadURDF': {'kinematicsLoaded'},
     'kinematicsForwardKinematics': {'kinematicsForwardResult'},
@@ -2740,6 +2971,7 @@ def robot_arm_move():
 @app.route('/api/robot-arm/stop', methods=['POST'])
 def robot_arm_stop():
     """Stop all robot arm joints."""
+    manual_route_state['abort'] = True
     with robot_arm_bridge_lock:
         try:
             response = send_robot_arm_command({'command': 'stopAll'})
@@ -2751,16 +2983,129 @@ def robot_arm_stop():
             return jsonify({'success': False, 'error': str(e)}), 500
 
 
+# ── Manual "go to taught position" (Positions tab) ──────────────────────────
+# Same safe routing the PLC auto-move uses (lift, home, above, down), run as a
+# sequence of straight-line moves from a background thread so the HTTP call
+# returns at once. /api/robot-arm/stop sets 'abort' and the thread bails out.
+_TAUGHT_ORDER = ['home', 'pickup_above', 'pickup', 'pallet_above', 'pallet', 'inspection_above', 'inspection']
+_TAUGHT_STATION = {'home': 'home', 'pickup': 'pickup', 'pallet': 'pallet', 'inspection': 'quarantine'}
+manual_route_state = {'running': False, 'name': None, 'step': 0, 'steps': 0,
+                      'abort': False, 'message': '', 'error': None}
+manual_route_lock = threading.Lock()
+
+
+def _refresh_bridge_status() -> bool:
+    """Pull a fresh status (incl. XYZ) from the bridge into last_status."""
+    with robot_arm_bridge_lock:
+        ws = robot_arm_bridge_state.get('ws')
+        if not (ws and robot_arm_bridge_state.get('connected')):
+            return False
+        ws.settimeout(10)
+        try:
+            robot_arm_bridge_state['last_status'] = _get_bridge_status_with_xyz()
+        finally:
+            ws.settimeout(3)
+    return True
+
+
+def _manual_route_worker(name: str, speed: float):
+    st = manual_route_state
+    try:
+        if not _refresh_bridge_status():
+            raise RuntimeError('Robot arm bridge not connected')
+        current = _current_arm_xyz({})
+        if current is None:
+            raise RuntimeError('Arm position unknown')
+        target = _xyz_tuple(_taught_point(name))
+        wps = _plan_route(current, _TAUGHT_STATION.get(name, 'other'), target)
+        st['steps'] = len(wps)
+        home = _xyz_tuple(_taught_point('home'))
+        for i, wp in enumerate(wps):
+            if st['abort']:
+                raise RuntimeError('Stopped')
+            if _collision_latch():
+                raise RuntimeError('Collision stop is latched; clear it first')
+            st['step'] = i + 1
+            st['message'] = 'Moving to waypoint {}/{} ({:.0f}, {:.0f}, {:.0f})'.format(i + 1, len(wps), *wp)
+            with robot_arm_bridge_lock:
+                ws = robot_arm_bridge_state.get('ws')
+                if not (ws and robot_arm_bridge_state.get('connected')):
+                    raise RuntimeError('Robot arm bridge not connected')
+                ws.settimeout(15)
+                try:
+                    resp = _ik_and_move_to_xyz(wp[0], wp[1], wp[2], speed)
+                finally:
+                    ws.settimeout(3)
+            if resp.get('type') not in ('success', 'moving', 'ikResult', 'linearPathStarted'):
+                raise RuntimeError('Move refused: {}'.format(resp.get('message') or resp.get('type')))
+            tol = PLC_AUTO_HOME_WAYPOINT_TOLERANCE_MM if wp == home else PLC_AUTO_TARGET_TOLERANCE_MM
+            eff_speed = _clamp_speed(speed)
+            deadline = time.time() + max(20.0, _dist3(current, wp) / eff_speed * 2 + 10)
+            while True:
+                if st['abort']:
+                    raise RuntimeError('Stopped')
+                if _collision_latch():
+                    raise RuntimeError('Collision stop: servo overload, torque cut')
+                if time.time() > deadline:
+                    raise RuntimeError('Timed out before reaching waypoint {}/{}'.format(i + 1, len(wps)))
+                time.sleep(0.3)
+                _refresh_bridge_status()
+                cur = _current_arm_xyz({})
+                if cur is not None:
+                    current = cur
+                    if _dist3(cur, wp) <= tol:
+                        break
+        st['message'] = 'Arrived at {}'.format(name)
+    except Exception as e:
+        st['error'] = str(e)
+        st['message'] = 'Stopped: {}'.format(e)
+        logger.warning('Manual route to %s ended early: %s', name, e)
+    finally:
+        st['running'] = False
+
+
+@app.route('/api/robot-arm/taught-positions', methods=['GET'])
+def robot_arm_taught_positions():
+    return jsonify({'success': True, 'order': _TAUGHT_ORDER,
+                    'positions': {n: _taught_point(n) for n in _TAUGHT_ORDER},
+                    'route': dict(manual_route_state)})
+
+
+@app.route('/api/robot-arm/goto-taught', methods=['POST'])
+def robot_arm_goto_taught():
+    """Move to a taught position via the safe route. Body: {name, speed (mm/s)}.
+    Requires Manual Override so the PLC auto-move loop can't fight the move."""
+    data = request.get_json(silent=True) or {}
+    name = data.get('name')
+    if name not in _TAUGHT_ORDER:
+        return jsonify({'success': False, 'error': 'Unknown position'}), 400
+    try:
+        speed = float(data.get('speed', 20))
+    except (TypeError, ValueError):
+        return jsonify({'success': False, 'error': 'speed must be a number (mm/s)'}), 400
+    if not _manual_override_active():
+        return jsonify({'success': False, 'error': 'Turn on Manual Override first'}), 409
+    with manual_route_lock:
+        if manual_route_state['running']:
+            return jsonify({'success': False, 'error': 'A move is already in progress'}), 409
+        manual_route_state.update(running=True, name=name, step=0, steps=0, abort=False,
+                                  message='Planning route...', error=None)
+    log_event('manual', 'goto_taught', f'Manual routed move to taught position {name} at {speed} mm/s',
+              severity=SEVERITY_INFO, name=name, speed=speed)
+    threading.Thread(target=_manual_route_worker, args=(name, speed), daemon=True).start()
+    return jsonify({'success': True, 'route': dict(manual_route_state)})
+
+
 @app.route('/api/robot-arm/home', methods=['POST'])
 def robot_arm_home():
-    """Move the arm to PLC_AUTO_HOME_WAYPOINT — the single source of truth
+    """Move the arm to the taught home pose — the single source of truth
     for "home" (there is no bridge-side homeAll command on the new
     RobotArmv3 arm; the old bridge's homeAll doesn't exist here). Body
     (optional): { "speed": mm/s }.
     """
     data = request.get_json(silent=True) or {}
     speed = float(data.get('speed', 20))
-    h = PLC_AUTO_HOME_WAYPOINT
+    h = _taught_point('home')
     with robot_arm_bridge_lock:
         if not robot_arm_bridge_state.get('connected'):
             return jsonify({'success': False, 'error': 'Robot arm bridge not connected'}), 503
@@ -2780,6 +3125,98 @@ def robot_arm_home():
             return jsonify({'success': False, 'error': str(e)}), 500
 
 
+def _save_local_robot_arm_key(key: str, value: Any) -> None:
+    """Persist one robot_arm.<key> into the Pi's local override file only, so
+    the rest of the repo config keeps flowing through. Read each tick."""
+    local = {}
+    if os.path.exists(LOCAL_CONFIG_PATH):
+        with open(LOCAL_CONFIG_PATH, 'r') as f:
+            local = json.load(f)
+    local.setdefault('robot_arm', {})[key] = value
+    os.makedirs(LOCAL_CONFIG_DIR, exist_ok=True)
+    tmp_path = LOCAL_CONFIG_PATH + '.tmp'
+    with open(tmp_path, 'w') as f:
+        json.dump(local, f, indent=2)
+    os.replace(tmp_path, LOCAL_CONFIG_PATH)
+
+
+@app.route('/api/robot-arm/speed-limit', methods=['GET', 'POST'])
+def robot_arm_speed_limit():
+    """Read or set the top Cartesian speed (mm/s) every move is clamped to:
+    web jog, taught-position moves and PLC auto-move. Body: {max_mm_per_sec}."""
+    if request.method == 'POST':
+        data = request.get_json(silent=True) or {}
+        try:
+            value = float(data.get('max_mm_per_sec'))
+        except (TypeError, ValueError):
+            return jsonify({'success': False, 'error': 'max_mm_per_sec must be a number'}), 400
+        lo = PLC_AUTO_MOVE_SPEED_MIN_MM_PER_SEC
+        hi = PLC_AUTO_MOVE_SPEED_HARD_MAX_MM_PER_SEC
+        if not (lo <= value <= hi):
+            return jsonify({'success': False, 'error': 'max_mm_per_sec must be between {} and {}'.format(lo, hi)}), 400
+        try:
+            _save_local_robot_arm_key('speed_max_mm_per_sec', value)
+        except Exception as e:
+            logger.error('Could not save speed limit: %s', e)
+            return jsonify({'success': False, 'error': str(e)}), 500
+        log_event('manual', 'speed_limit', f'Cartesian speed limit set to {value} mm/s from the web UI',
+                  severity=SEVERITY_WARN, max_mm_per_sec=value)
+    lo, hi = _speed_limits()
+    return jsonify({'success': True, 'speed_min': lo, 'speed_max': hi,
+                    'hard_max': PLC_AUTO_MOVE_SPEED_HARD_MAX_MM_PER_SEC})
+
+
+@app.route('/api/robot-arm/clear-collision', methods=['POST'])
+def robot_arm_clear_collision():
+    """Clear the bridge's collision latch after an overload stop. Torque stays
+    OFF; the operator re-enables it deliberately once the arm is clear."""
+    with robot_arm_bridge_lock:
+        if not robot_arm_bridge_state.get('connected'):
+            return jsonify({'success': False, 'error': 'Robot arm bridge not connected'}), 503
+        try:
+            ws = robot_arm_bridge_state['ws']
+            ws.settimeout(10)
+            try:
+                response = send_robot_arm_command({'command': 'clearCollision'})
+                if response.get('type') == 'error' and 'takeControl' in str(response.get('message', '')):
+                    send_robot_arm_command({'command': 'takeControl', 'clientName': 'sf2-backend', 'force': True})
+                    response = send_robot_arm_command({'command': 'clearCollision'})
+                _refresh_status_after_clear = response.get('type') == 'success'
+                if _refresh_status_after_clear:
+                    robot_arm_bridge_state['last_status'] = _get_bridge_status_with_xyz()
+            finally:
+                ws.settimeout(3)
+        except Exception as e:
+            return jsonify({'success': False, 'error': str(e)}), 500
+    ok = response.get('type') == 'success'
+    log_event('safety', 'collision_cleared' if ok else 'collision_clear_failed',
+              'Collision latch cleared from the web UI' if ok else f'Collision clear failed: {response.get("message")}',
+              severity=SEVERITY_WARN)
+    return jsonify({'success': ok, 'bridge_response': response, 'plc_auto': _plc_auto_status()}), (200 if ok else 400)
+
+
+@app.route('/api/robot-arm/auto-move-enabled', methods=['GET', 'POST'])
+def robot_arm_auto_move_enabled():
+    """Read or set robot_arm.plc_auto_move_enabled, the master switch for PLC
+    auto-move. Persisted to the Pi's local override file (~/.sf2/config.local.json)
+    as that one key only, so the rest of the repo config keeps flowing through.
+    The auto-move loop re-reads it every tick, so no restart is needed."""
+    if request.method == 'POST':
+        data = request.get_json(silent=True) or {}
+        if not isinstance(data.get('enabled'), bool):
+            return jsonify({'success': False, 'error': "'enabled' must be true or false"}), 400
+        enabled = data['enabled']
+        try:
+            _save_local_robot_arm_key('plc_auto_move_enabled', enabled)
+        except Exception as e:
+            logger.error('Could not save plc_auto_move_enabled: %s', e)
+            return jsonify({'success': False, 'error': str(e)}), 500
+        log_event('auto_move', 'master_switch',
+                  f'PLC auto-move master switch set to {"ENABLED" if enabled else "DISABLED"} from the web UI',
+                  severity=SEVERITY_WARN if enabled else SEVERITY_INFO, enabled=enabled)
+    return jsonify({'success': True, 'plc_auto': _plc_auto_status()})
+
+
 @app.route('/api/robot-arm/manual-override', methods=['GET', 'POST'])
 def robot_arm_manual_override():
     """Get or set backend manual override for PLC auto-move."""
@@ -2791,6 +3228,7 @@ def robot_arm_manual_override():
         was_active = _manual_override_active()
         plc_manual_override_state['until'] = (time.time() + duration_sec) if enabled else 0.0
         plc_manual_override_state['source'] = 'web' if enabled else None
+        _save_manual_override_state()
         if enabled and not was_active:
             log_event('manual', 'override_enabled',
                       f'PLC auto-move paused for {duration_sec}s (source=web)',
@@ -2823,7 +3261,7 @@ def robot_arm_status():
                     'host': robot_arm_bridge_state.get('host') or ROBOT_ARM_BRIDGE_DEFAULT_HOST,
                     'port': robot_arm_bridge_state.get('port') or ROBOT_ARM_BRIDGE_DEFAULT_PORT,
                     'error': robot_arm_bridge_state.get('last_error') or 'Robot arm bridge not connected',
-                    'manual_override_active': _manual_override_active(),
+                    'plc_auto': _plc_auto_status(), 'manual_override_active': _manual_override_active(),
                     'manual_override_remaining_seconds': _manual_override_remaining_seconds(),
                 }), 503
 
@@ -2855,7 +3293,7 @@ def robot_arm_status():
                     'port': robot_arm_bridge_state.get('port'),
                     'error': robot_arm_bridge_state['last_error'],
                     'status': response,
-                    'manual_override_active': _manual_override_active(),
+                    'plc_auto': _plc_auto_status(), 'manual_override_active': _manual_override_active(),
                     'manual_override_remaining_seconds': _manual_override_remaining_seconds(),
                 }), 503
 
@@ -2865,7 +3303,7 @@ def robot_arm_status():
                 'host': robot_arm_bridge_state.get('host'),
                 'port': robot_arm_bridge_state.get('port'),
                 'status': response,
-                'manual_override_active': _manual_override_active(),
+                'plc_auto': _plc_auto_status(), 'manual_override_active': _manual_override_active(),
                 'manual_override_remaining_seconds': _manual_override_remaining_seconds(),
             })
         except Exception as e:
@@ -2874,7 +3312,7 @@ def robot_arm_status():
                 'success': False,
                 'connected': False,
                 'error': str(e),
-                'manual_override_active': _manual_override_active(),
+                'plc_auto': _plc_auto_status(), 'manual_override_active': _manual_override_active(),
                 'manual_override_remaining_seconds': _manual_override_remaining_seconds(),
             }), 500
 
@@ -6132,15 +6570,16 @@ def write_robot_positions():
         for group_name, (kx, ky, kz) in POSITION_GROUPS.items():
             if kx in data and ky in data and kz in data:
                 try:
+                    # Ben's bridge: kinematicsInverseKinematics -> kinematicsInverseResult,
+                    # whose `result` is the joint-angle list, or null when unreachable.
                     check_payload = {
-                        'command': 'inverseKinematics',
-                        'x': float(data[kx]),
-                        'y': float(data[ky]),
-                        'z': float(data[kz]),
+                        'command': 'kinematicsInverseKinematics',
+                        'targetPose': {'x': float(data[kx]), 'y': float(data[ky]), 'z': float(data[kz])},
+                        'initialAngles': _seed_joint_angles_from_last_status() or [0, -10, 20, 0, 30, 0],
                     }
                     with robot_arm_bridge_lock:
                         ik_resp = send_robot_arm_command(check_payload)
-                    if ik_resp.get('type') != 'ikResult':
+                    if ik_resp.get('type') != 'kinematicsInverseResult' or not ik_resp.get('result'):
                         rejected_groups.add(group_name)
                         validation_errors.append(
                             f'{group_name}: position unreachable '

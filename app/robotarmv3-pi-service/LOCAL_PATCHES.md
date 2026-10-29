@@ -2,12 +2,26 @@
 
 This folder is `BenMatrixTSL/RobotArmv3` `raspberry-pi-control-st3215/` (pristine copy in
 `/raspberry-pi-control-st3215/`, see its UPSTREAM.md for the commit) plus the following.
-To update: copy his files over, then re-apply these two edits.
+To update: copy his files over, then re-apply these two edits and the collision stop patch below.
 
 | File | Upstream line | Ours |
 |---|---|---|
 | `server.js` | `const PORT = 8080;` | `const PORT = process.env.PORT \|\| 8090;` (8080 is the Flask HTTPS backend) |
 | `servoWorker.js` | `const SERIAL_BAUDRATE = 1000000;` | `const SERIAL_BAUDRATE = Number(process.env.SERIAL_BAUDRATE) \|\| 1000000;` |
+
+## Collision stop (added 2026-10-29)
+
+A servo reporting overload (error byte 0x20) cuts torque on all joints, aborts any linear path and
+**latches**: `moveJoint` and `setTorqueAll(true)` are refused until `clearCollision`. Without the
+latch, `moveJoint` re-enables torque by itself and the rest of a path keeps running. Search for
+`LOCAL PATCH (SF2)` / `collision`:
+
+- `servoWorker.js`: `collisionLatch` + `collisionStop()` (next to `servoTorqueEnabled`); calls in the
+  two status-read failure paths and the `moveJoint` catch; latch checks at the top of `moveJoint`
+  and `setTorqueAll`; new commands `clearCollision` and `simulateCollision` (test hook, before `default:`).
+- `server.js`: `collisionState`, handlers for the worker messages `collisionStop` / `collisionCleared`
+  (also stops `linearPathRunning`), `collision` field on every status payload, and
+  `clearCollision` / `simulateCollision` in `BUS_WRITE_COMMANDS` (control session required).
 
 Our own files: `robotarmv3-pi.service` (systemd unit, port 8090) and `servo-pid-config.json`
 (output of `servo-tuner.js`, applied by servoWorker at startup).

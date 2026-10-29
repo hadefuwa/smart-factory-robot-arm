@@ -59,6 +59,7 @@ const BUS_WRITE_COMMANDS = {
     moveJoint: true, stopJoint: true, stopAll: true, stopAllJoints: true,
     setServo: true, setServoAngle: true, setSpeed: true, setSpeedAll: true,
     setTorqueAll: true, setAcceleration: true, rescanServos: true,
+    clearCollision: true, simulateCollision: true,   // LOCAL PATCH (SF2): collision latch
     readServoEeprom: true, readServoEepromRaw: true, writeServoEeprom: true, writeServoEepromRaw: true,
     // Calibration page's raw register access to the ESP32 end tool (ID 64)
     readEndToolRegisters: true, writeEndToolRegister: true,
@@ -451,9 +452,11 @@ function releaseControlForIdle() {
 }
 
 // ===== Worker Status Broadcast =====
+// LOCAL PATCH (SF2): collision stop state, set by the servo worker (see servoWorker.js collisionStop).
+let collisionState = null;   // { joint, reason, at } while latched
 function broadcastStatusToClients() {
     if (connectedClients.size === 0) return;
-    const payload = JSON.stringify({ type: 'status', joints: lastKnownStatusJoints, cacheAgeMs: lastKnownCacheAgeMs, pushed: true });
+    const payload = JSON.stringify({ type: 'status', joints: lastKnownStatusJoints, cacheAgeMs: lastKnownCacheAgeMs, collision: collisionState, pushed: true });
     connectedClients.forEach((ws) => {
         if (ws.readyState === WebSocket.OPEN) ws.send(payload);
     });
@@ -533,6 +536,26 @@ function handleWorkerMessage(msg) {
         ledIsRecovering = true;
         updateLed();
         process.exit(1);
+    }
+
+    if (msg.type === 'collisionStop') {
+        collisionState = { joint: msg.joint, reason: msg.reason, at: msg.at };
+        linearPathRunning  = false;   // stop feeding waypoints; moveJoint is refused while latched anyway
+        linearPathClientWs = null;
+        debugLog('[COLLISION] joint ' + msg.joint + ': ' + msg.reason + ' - torque cut, latched', true);
+        const alert = JSON.stringify({ type: 'collisionStop', joint: msg.joint, reason: msg.reason, at: msg.at });
+        connectedClients.forEach((ws) => { if (ws.readyState === WebSocket.OPEN) ws.send(alert); });
+        updateLed();
+        return;
+    }
+
+    if (msg.type === 'collisionCleared') {
+        collisionState = null;
+        debugLog('[COLLISION] latch cleared', true);
+        const note = JSON.stringify({ type: 'collisionCleared' });
+        connectedClients.forEach((ws) => { if (ws.readyState === WebSocket.OPEN) ws.send(note); });
+        updateLed();
+        return;
     }
 
     if (msg.type === 'servoThermalFault') {
@@ -699,7 +722,7 @@ async function handleCommand(ws, data) {
     switch (command) {
 
         case 'getStatus': {
-            sendResponse({ type: 'status', joints: lastKnownStatusJoints, cacheAgeMs: lastKnownCacheAgeMs });
+            sendResponse({ type: 'status', joints: lastKnownStatusJoints, cacheAgeMs: lastKnownCacheAgeMs, collision: collisionState });
             break;
         }
 
@@ -1065,7 +1088,7 @@ function startServer() {
         ws.send(JSON.stringify({ type: 'connected', message: 'Connected to Robot Arm Server (ST3215)', pushesStatus: true, statusIntervalMs: parseInt(process.env.STATUS_POLL_INTERVAL_MS || '20', 10), busTickIntervalMs: parseInt(process.env.STATUS_POLL_INTERVAL_MS || '20', 10), serverBuildId: SERVER_BUILD_ID }));
 
         // Send cached state immediately (no bus hit)
-        ws.send(JSON.stringify({ type: 'status', joints: lastKnownStatusJoints, cacheAgeMs: lastKnownCacheAgeMs, pushed: true }));
+        ws.send(JSON.stringify({ type: 'status', joints: lastKnownStatusJoints, cacheAgeMs: lastKnownCacheAgeMs, collision: collisionState, pushed: true }));
         ws.send(JSON.stringify(buildEndToolPayload()));
         ws.send(JSON.stringify({ type: 'jointConfigs', count: lastKnownJointConfigs.count, total: lastKnownJointConfigs.total, joints: lastKnownJointConfigs.joints }));
         ws.send(JSON.stringify(getControlStatusPayload(ws)));

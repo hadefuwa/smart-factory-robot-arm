@@ -38,7 +38,8 @@
     manualOverride: false,
     overrideSecsLeft: 0,
     overrideCountdownTimer: null,
-    latestPlcData: null
+    latestPlcData: null,
+    backend: null   // plc_auto block from /api/robot-arm/status (config switch, gate reason, route progress)
   };
 
   // Groups: 'Robot State' = robot→PLC status flags, 'Position' = live XYZ readback,
@@ -800,7 +801,7 @@
     var x = Number((el('targetX') && el('targetX').value) || 0);
     var y = Number((el('targetY') && el('targetY').value) || 0);
     var z = Number((el('targetZ') && el('targetZ').value) || 0);
-    var speed = Number((el('xyzSpeed') && el('xyzSpeed').value) || 1500);
+    var speed = Number((el('xyzSpeed') && el('xyzSpeed').value) || getSharedSpeed());
     var msgEl = el('xyzMsg');
     showStallAlert(false);
     logEvent('info', 'moveXYZ → X=' + x + ' Y=' + y + ' Z=' + z + ' spd=' + speed);
@@ -1280,26 +1281,6 @@
     setTargetVal('plcTargetSpeed', tags ? tags.speed    : null, 'mm/s');
   }
 
-  function updatePlcAutoBadge() {
-    var badge = el('plcAutoBadge');
-    if (!badge) return;
-    var plcData = plcAuto.latestPlcData;
-    var plcConn = !!(plcData && plcData.plc_connected);
-    if (!plcConn) {
-      badge.textContent = 'PLC Offline';
-      badge.className = 'plc-auto-badge offline';
-    } else if (plcAuto.manualOverride) {
-      badge.textContent = 'Paused — Manual Override';
-      badge.className = 'plc-auto-badge paused';
-    } else if (!state.bridgeConnected) {
-      badge.textContent = 'Bridge Offline';
-      badge.className = 'plc-auto-badge offline';
-    } else {
-      badge.textContent = 'Active — ' + plcAuto.intervalMs + 'ms';
-      badge.className = 'plc-auto-badge active';
-    }
-  }
-
   async function plcAutoTick() {
     if (plcAuto.manualOverride) return;
     if (plcAuto.moveRequestInFlight) return;
@@ -1333,6 +1314,42 @@
     if (plcAuto.timer) { window.clearInterval(plcAuto.timer); plcAuto.timer = null; }
   }
 
+  // The Manual Override switch also appears on the Positions tab
+  // (manualOverrideToggle2); keep both switches and countdowns showing the same state.
+  function syncOverrideMirror() {
+    var on = !!plcAuto.manualOverride;
+    ['manualOverrideToggle', 'manualOverrideToggle2'].forEach(function (id) {
+      var t = el(id);
+      if (t) t.checked = on;
+    });
+    var c1 = el('overrideCountdown'), c2 = el('overrideCountdown2');
+    if (c1 && c2) { c2.textContent = c1.textContent; c2.style.display = c1.style.display; }
+  }
+
+  // The backend owns the Manual Override (it survives service restarts and
+  // page reloads), so the page follows it instead of trusting its own toggle state.
+  function syncOverrideFromBackend(active, remaining) {
+    var cd = el('overrideCountdown');
+    if (active) {
+      var wasOn = plcAuto.manualOverride;
+      plcAuto.manualOverride = true;
+      plcAuto.overrideSecsLeft = remaining;
+      if (!plcAuto.overrideCountdownTimer) plcAuto.overrideCountdownTimer = window.setInterval(tickOverrideCountdown, 1000);
+      if (cd) {
+        cd.textContent = Math.floor(remaining / 60) + ':' + (remaining % 60 < 10 ? '0' : '') + (remaining % 60);
+        cd.style.display = '';
+      }
+      if (!wasOn) setManualMoveEnabled(true);
+    } else if (plcAuto.manualOverride) {
+      plcAuto.manualOverride = false;
+      plcAuto.overrideSecsLeft = 0;
+      if (plcAuto.overrideCountdownTimer) { window.clearInterval(plcAuto.overrideCountdownTimer); plcAuto.overrideCountdownTimer = null; }
+      if (cd) cd.style.display = 'none';
+      setManualMoveEnabled(false);
+    }
+    syncOverrideMirror();
+  }
+
   function tickOverrideCountdown() {
     plcAuto.overrideSecsLeft -= 1;
     var cdEl = el('overrideCountdown');
@@ -1342,6 +1359,7 @@
       var m = Math.floor(plcAuto.overrideSecsLeft / 60);
       var s = plcAuto.overrideSecsLeft % 60;
       if (cdEl) cdEl.textContent = m + ':' + (s < 10 ? '0' : '') + s;
+      syncOverrideMirror();
     }
   }
 
@@ -1358,6 +1376,8 @@
     }
     var lock = el('manualMoveLock');
     if (lock) lock.style.display = enabled ? 'none' : '';
+    applyTaughtButtonState(!!taughtPollTimer);
+    syncOverrideMirror();
   }
 
   function enableManualOverride() {
@@ -1663,6 +1683,21 @@
       plcDb125 = await apiRequest('/api/plc/db125/read');
     } catch (_) {}
 
+    // Backend auto-move and Manual Override state ride along on every status reply, including the 503 ones.
+    var statusBody = armData;
+    if (!statusBody) {
+      for (var m = commsEntries.length - 1; m >= 0; m--) {
+        var me = commsEntries[m];
+        if (me && me.url === '/api/robot-arm/status' && me.resBody) { statusBody = me.resBody; break; }
+      }
+    }
+    if (statusBody) {
+      if (statusBody.plc_auto) plcAuto.backend = statusBody.plc_auto;
+      if (typeof statusBody.manual_override_active === 'boolean') {
+        syncOverrideFromBackend(statusBody.manual_override_active, Number(statusBody.manual_override_remaining_seconds || 0));
+      }
+    }
+
     // ── PLC data (always update, regardless of bridge state) ──
     plcAuto.latestPlcData = plcDb125;
     var plcConnected = !!(plcDb125 && plcDb125.plc_connected);
@@ -1908,7 +1943,7 @@
       var d = await apiRequest('/api/robot-arm/move-xyz', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ x: x, y: y, z: z, speed: 1500 })
+        body: JSON.stringify({ x: x, y: y, z: z, speed: getSharedSpeed() })
       });
       var resp = d.bridge_response || {};
       if (d.success) {
@@ -1919,6 +1954,168 @@
     } catch (e) {
       posMsg(pos.msgId, 'Error: ' + e.message, true);
     }
+  }
+
+  // ── Shared Cartesian speed (mm/s) ────────────────────────────────────────
+  // One value drives the XYZ jog box, the Taught Positions box and the PLC
+  // position cards' Move Here. It is remembered per browser; the top limit is
+  // a backend setting (Limit box) shared with PLC auto-move.
+  var SPEED_IDS = ['xyzSpeed', 'taughtSpeed'];
+  var speedLimitMax = 100;
+
+  function getSharedSpeed() {
+    for (var i = 0; i < SPEED_IDS.length; i++) {
+      var v = Number(el(SPEED_IDS[i]) && el(SPEED_IDS[i]).value);
+      if (v > 0) return Math.min(v, speedLimitMax);
+    }
+    return 20;
+  }
+
+  function setSharedSpeed(v, fromId) {
+    v = Math.max(2, Math.min(speedLimitMax, Number(v) || 20));
+    SPEED_IDS.forEach(function (id) {
+      var e = el(id);
+      if (e && id !== fromId) e.value = v;
+    });
+    try { window.localStorage.setItem('sf2.cartesianSpeed', String(v)); } catch (_) {}
+  }
+
+  function applySpeedLimit(max) {
+    max = Number(max);
+    if (!(max > 0)) return;
+    speedLimitMax = max;
+    SPEED_IDS.forEach(function (id) { var e = el(id); if (e) e.max = max; });
+    var lim = el('speedLimit');
+    if (lim && document.activeElement !== lim) lim.value = max;
+    SPEED_IDS.forEach(function (id) {
+      var e = el(id);
+      if (e && Number(e.value) > max) e.value = max;
+    });
+  }
+
+  function initSharedSpeed() {
+    var saved = null;
+    try { saved = window.localStorage.getItem('sf2.cartesianSpeed'); } catch (_) {}
+    if (saved) setSharedSpeed(saved, null);
+    SPEED_IDS.forEach(function (id) {
+      var e = el(id);
+      if (e) e.addEventListener('input', function () { setSharedSpeed(e.value, id); });
+    });
+    var lim = el('speedLimit');
+    if (lim) {
+      lim.addEventListener('change', async function () {
+        var want = Number(lim.value);
+        if (!(want >= 2 && want <= 250)) { lim.value = speedLimitMax; showMsg('Limit must be 2 to 250 mm/s', true); return; }
+        if (want > speedLimitMax && !window.confirm('Raise the speed limit to ' + want + ' mm/s?\n\nThis applies to web moves and PLC auto-move. Keep the E-stop within reach.')) {
+          lim.value = speedLimitMax;
+          return;
+        }
+        try {
+          var r = await apiRequest('/api/robot-arm/speed-limit', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ max_mm_per_sec: want })
+          });
+          applySpeedLimit(r.speed_max);
+          showMsg('Speed limit set to ' + r.speed_max + ' mm/s');
+        } catch (e) {
+          lim.value = speedLimitMax;
+          showMsg('Could not set speed limit: ' + e.message, true);
+        }
+      });
+    }
+  }
+
+  // ── Taught positions (routed moves) ──────────────────────────────────────
+
+  var TAUGHT_LABELS = {
+    home: 'Home', pickup_above: 'Pickup (above)', pickup: 'Pickup',
+    pallet_above: 'Pallet (above)', pallet: 'Pallet',
+    inspection_above: 'Inspection (above)', inspection: 'Inspection'
+  };
+  var taughtPollTimer = null;
+
+  function taughtMsg(text, isError) {
+    var e = el('taughtMsg');
+    if (!e) return;
+    e.textContent = text || '';
+    e.style.color = isError ? 'var(--status-danger)' : 'var(--status-success)';
+  }
+
+  function applyTaughtButtonState(running) {
+    var btns = document.querySelectorAll('.taught-move-btn');
+    for (var i = 0; i < btns.length; i++) btns[i].disabled = !plcAuto.manualOverride || !!running;
+    var m = el('taughtMsg');
+    if (m && !running) {
+      if (!plcAuto.manualOverride) {
+        taughtMsg('Buttons are locked: turn on Manual Override (PLC Auto-Move section) to enable them.', true);
+        m._hint = true;
+      } else if (m._hint) {
+        taughtMsg('', false);
+        m._hint = false;
+      }
+    }
+  }
+
+  async function loadTaughtPositions() {
+    var grid = el('taughtGrid');
+    if (!grid) return;
+    try {
+      var d = await apiRequest('/api/robot-arm/taught-positions');
+      grid.innerHTML = '';
+      d.order.forEach(function (name) {
+        var p = d.positions[name];
+        var card = document.createElement('div');
+        card.className = 'pos-card';
+        card.innerHTML =
+          '<div class="pos-card-header"><span class="pos-card-title">' + TAUGHT_LABELS[name] + '</span></div>' +
+          '<div style="font-size:0.78rem;color:var(--text-muted);margin-bottom:0.45rem">' +
+          'X ' + p.x + ' &nbsp; Y ' + p.y + ' &nbsp; Z ' + p.z + ' mm</div>' +
+          '<div class="pos-actions"><button class="ra-btn ra-btn-primary ra-btn-sm taught-move-btn" data-name="' + name + '">' +
+          '<i class="material-icons" style="font-size:14px">send</i> Move Here</button></div>';
+        grid.appendChild(card);
+      });
+      var btns = grid.querySelectorAll('.taught-move-btn');
+      for (var i = 0; i < btns.length; i++) {
+        btns[i].addEventListener('click', function (ev) { moveToTaught(ev.currentTarget.getAttribute('data-name')); });
+      }
+      applyTaughtButtonState(d.route && d.route.running);
+      if (d.route && d.route.running) pollTaughtRoute();
+    } catch (e) {
+      taughtMsg('Could not load taught positions: ' + e.message, true);
+    }
+  }
+
+  async function moveToTaught(name) {
+    if (!plcAuto.manualOverride) { taughtMsg('Turn on Manual Override first', true); return; }
+    var speed = getSharedSpeed();
+    try {
+      await apiRequest('/api/robot-arm/goto-taught', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: name, speed: speed })
+      });
+      taughtMsg('Moving to ' + TAUGHT_LABELS[name] + '...', false);
+      applyTaughtButtonState(true);
+      pollTaughtRoute();
+    } catch (e) {
+      taughtMsg(e.message, true);
+    }
+  }
+
+  function pollTaughtRoute() {
+    if (taughtPollTimer) return;
+    taughtPollTimer = window.setInterval(async function () {
+      try {
+        var d = await apiRequest('/api/robot-arm/taught-positions');
+        var r = d.route || {};
+        taughtMsg(r.message || '', !!r.error);
+        if (!r.running) {
+          window.clearInterval(taughtPollTimer); taughtPollTimer = null;
+          applyTaughtButtonState(false);
+        }
+      } catch (_) {}
+    }, 1000);
   }
 
   // ── fault thresholds (loaded once, updated on save) ──────────────────────
@@ -2294,6 +2491,7 @@
     if ((b = el('faultCfgSaveBtn'))) b.addEventListener('click', function () { withBtn(b, saveFaultConfig); });
 
     // Positions tab
+    if ((b = el('taughtStopBtn')))   b.addEventListener('click', function () { withBtn(b, stopAll); });
     if ((b = el('posRefreshBtn')))   b.addEventListener('click', function () { withBtn(b, loadPositions); });
     if ((b = el('posTorqueOnBtn')))  b.addEventListener('click', function () { withBtn(b, function () { return setTorqueAll(true); }); });
     if ((b = el('posTorqueOffBtn'))) b.addEventListener('click', function () { withBtn(b, function () { return setTorqueAll(false); }); });
@@ -2320,27 +2518,61 @@
       });
     }
 
-    // Manual override toggle
-    var tog = el('manualOverrideToggle');
-    if (tog) {
-      tog.addEventListener('change', async function () {
-        if (tog.checked) {
-          try {
-            await enableManualOverride();
-          } catch (e) {
-            tog.checked = false;
-            showMsg('Manual override error: ' + e.message, true);
-          }
-        } else {
-          try {
-            await disableManualOverride();
-          } catch (e) {
-            tog.checked = true;
-            showMsg('Manual override error: ' + e.message, true);
-          }
+    var clrBtn = el('clearCollisionBtn');
+    if (clrBtn) {
+      clrBtn.addEventListener('click', async function () {
+        if (!window.confirm('Clear the collision stop?\n\nCheck the arm is clear of whatever it hit. Torque stays OFF until you turn it on.')) return;
+        try {
+          var r = await apiRequest('/api/robot-arm/clear-collision', { method: 'POST' });
+          plcAuto.backend = r.plc_auto;
+          showMsg('Collision cleared. Torque is off; enable it when the arm is clear.');
+        } catch (e) {
+          showMsg('Could not clear collision: ' + e.message, true);
         }
+        updatePlcAutoBadge();
       });
     }
+
+    // Auto-move master switch (persisted on the Pi, see /api/robot-arm/auto-move-enabled)
+    var autoTog = el('autoMoveEnabledToggle');
+    if (autoTog) {
+      autoTog.addEventListener('change', async function () {
+        var want = autoTog.checked;
+        if (want && !window.confirm('Enable PLC auto-move?\n\nThe arm will move on its own whenever the PLC commands it. Make sure the area is clear and the E-stop is within reach.')) {
+          autoTog.checked = false;
+          return;
+        }
+        try {
+          var resp = await apiRequest('/api/robot-arm/auto-move-enabled', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ enabled: want })
+          });
+          plcAuto.backend = resp.plc_auto;
+          showMsg('PLC auto-move ' + (want ? 'ENABLED' : 'DISABLED'));
+        } catch (e) {
+          autoTog.checked = !want;
+          showMsg('Could not change auto-move setting: ' + e.message, true);
+        }
+        updatePlcAutoBadge();
+      });
+    }
+
+    // Manual override toggles (PLC Auto-Move section and Positions tab share one handler)
+    ['manualOverrideToggle', 'manualOverrideToggle2'].forEach(function (id) {
+      var tog = el(id);
+      if (!tog) return;
+      tog.addEventListener('change', async function () {
+        var want = tog.checked;
+        try {
+          if (want) await enableManualOverride(); else await disableManualOverride();
+        } catch (e) {
+          plcAuto.manualOverride = !want;
+          showMsg('Manual override error: ' + e.message, true);
+        }
+        syncOverrideMirror();
+      });
+    });
 
     // Comms log tab
     document.querySelectorAll('.comms-filter-btn').forEach(function (btn) {
@@ -2392,8 +2624,21 @@
   function updatePlcAutoBadge() {
     var badge = el('plcAutoBadge');
     if (!badge) return;
+    var autoTog = el('autoMoveEnabledToggle');
+    if (autoTog && plcAuto.backend) autoTog.checked = !!plcAuto.backend.enabled;
+    if (plcAuto.backend && plcAuto.backend.speed_max) applySpeedLimit(plcAuto.backend.speed_max);
     var plcData = plcAuto.latestPlcData;
     var plcConn = !!(plcData && plcData.plc_connected);
+    var coll = plcAuto.backend && plcAuto.backend.collision;
+    var clrBtn = el('clearCollisionBtn');
+    if (clrBtn) clrBtn.style.display = coll ? '' : 'none';
+    if (coll) {
+      var cText = 'COLLISION STOP - joint ' + coll.joint + ' ' + coll.reason + ' (torque cut). Clear it, then re-enable torque.';
+      badge.textContent = cText;
+      badge.className = 'plc-auto-badge offline';
+      if (!taughtPollTimer) taughtMsg(cText, true);
+      return;
+    }
     if (!plcConn) {
       badge.textContent = 'PLC Offline';
       badge.className = 'plc-auto-badge offline';
@@ -2404,8 +2649,27 @@
       badge.textContent = 'Bridge Offline';
       badge.className = 'plc-auto-badge offline';
     } else {
-      badge.textContent = 'Backend Auto';
-      badge.className = 'plc-auto-badge active';
+      var pa = plcAuto.backend;
+      var gateText = {
+        no_command: 'Idle - no PLC command',
+        dead_bus: 'Gated - servo bus not responding'
+      };
+      if (!pa) {
+        badge.textContent = 'Backend Auto';
+        badge.className = 'plc-auto-badge active';
+      } else if (pa.gate === 'disabled') {
+        badge.textContent = 'DISABLED (config: plc_auto_move_enabled = false)';
+        badge.className = 'plc-auto-badge offline';
+      } else if (pa.gate) {
+        badge.textContent = gateText[pa.gate] || ('Gated: ' + pa.gate);
+        badge.className = 'plc-auto-badge ' + (pa.gate === 'no_command' ? 'paused' : 'offline');
+      } else if (pa.station) {
+        badge.textContent = 'Active - ' + pa.station + ' step ' + pa.step + '/' + pa.steps;
+        badge.className = 'plc-auto-badge active';
+      } else {
+        badge.textContent = 'Active - waiting for PLC command';
+        badge.className = 'plc-auto-badge active';
+      }
     }
   }
 
@@ -2452,7 +2716,9 @@
     initXyzGraphCanvas();
     startPolling();
     startPlcAutoMove();
+    initSharedSpeed();
     loadPositions();
+    loadTaughtPositions();
     loadFaultConfig();
     loadDimensionsConfig();
     setCommsPaused(false);

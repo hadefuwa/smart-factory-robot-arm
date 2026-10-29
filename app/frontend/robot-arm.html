@@ -431,8 +431,16 @@
               <div>
                 <span class="ra-section-title" style="margin:0;display:inline">PLC Auto-Move</span>
                 <span class="plc-auto-badge" id="plcAutoBadge">Offline</span>
+                <button class="ra-btn ra-btn-danger ra-btn-sm" id="clearCollisionBtn" style="display:none;margin-left:0.5rem" title="Clear the collision latch. Torque stays off until you enable it.">
+                  <i class="material-icons" style="font-size:14px">restart_alt</i> Clear Collision
+                </button>
               </div>
               <div class="plc-auto-controls">
+                <label class="override-toggle" title="Master switch: when ON the arm moves by itself whenever the PLC commands it. Saved on the Pi.">
+                  <input type="checkbox" id="autoMoveEnabledToggle">
+                  <span class="override-track"><span class="override-thumb"></span></span>
+                </label>
+                <span class="override-label">Auto-Move Enabled</span>
                 <div class="ra-field" style="flex-direction:row;align-items:center;gap:0.4rem;margin:0">
                   <label class="ra-label" style="margin:0;white-space:nowrap">Interval (ms)</label>
                   <input class="ra-input" id="plcMoveInterval" type="number" min="50" max="5000" value="300" style="width:72px">
@@ -509,7 +517,7 @@
                   </div>
                   <div class="ra-field">
                     <label class="ra-label">Speed (mm/s)</label>
-                    <input class="ra-input" id="xyzSpeed" type="number" value="12" min="2" max="60" style="width:74px" disabled>
+                    <input class="ra-input" id="xyzSpeed" type="number" value="12" min="2" style="width:74px" disabled>
                   </div>
                   <div class="ra-field" style="justify-content:flex-end">
                     <label class="ra-label">&nbsp;</label>
@@ -802,6 +810,34 @@
               </div>
             </div>
             <div id="posToolsMsg" style="font-size:0.8rem;min-height:1.1em;margin-top:0.55rem;color:var(--status-success)"></div>
+          </div>
+
+          <div class="ra-section">
+            <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:0.5rem;flex-wrap:wrap;gap:0.5rem">
+              <span class="ra-section-title" style="margin:0">Taught Positions</span>
+              <div style="display:flex;align-items:center;gap:0.65rem;flex-wrap:wrap">
+                <label class="override-toggle" title="Activate manual override: ignores PLC commands for 10 min. Same switch as in the PLC Auto-Move section.">
+                  <input type="checkbox" id="manualOverrideToggle2">
+                  <span class="override-track"><span class="override-thumb"></span></span>
+                </label>
+                <span class="override-label">Manual Override</span>
+                <span class="override-countdown" id="overrideCountdown2" style="display:none"></span>
+                <label class="ra-label" style="margin:0;white-space:nowrap" for="taughtSpeed" title="Shared with the XYZ jog speed box and the PLC-position Move Here buttons">Speed (mm/s)</label>
+                <input class="ra-input" id="taughtSpeed" type="number" min="2" value="20" style="width:72px">
+                <label class="ra-label" style="margin:0;white-space:nowrap" for="speedLimit" title="Top speed any move is clamped to: web moves and PLC auto-move. Saved on the Pi.">Limit</label>
+                <input class="ra-input" id="speedLimit" type="number" min="2" max="250" value="100" style="width:72px">
+                <button class="ra-btn ra-btn-danger ra-btn-sm" id="taughtStopBtn">
+                  <i class="material-icons" style="font-size:14px">stop</i> Stop
+                </button>
+              </div>
+            </div>
+            <p style="font-size:0.78rem;color:var(--text-muted);margin-bottom:0.75rem">
+              Each button moves the arm there by the safe route: lift clear of the current station, via Home, to the
+              position's above point, then down. Turn on <strong>Manual Override</strong> first. Positions come from the
+              backend config (taught by hand on 2026-10-28).
+            </p>
+            <div id="taughtGrid" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:0.6rem"></div>
+            <div id="taughtMsg" style="font-size:0.8rem;min-height:1.1em;margin-top:0.6rem"></div>
           </div>
 
           <div class="ra-section">
