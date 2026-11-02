@@ -2057,6 +2057,38 @@
     }
   }
 
+  var taughtEditMode = false;
+
+  function taughtCardInputs(name) {
+    var card = document.querySelector('#taughtGrid [data-card="' + name + '"]');
+    return card ? { x: card.querySelector('.taught-edit-x'), y: card.querySelector('.taught-edit-y'), z: card.querySelector('.taught-edit-z') } : null;
+  }
+
+  async function fillTaughtFromArm(name) {
+    var ins = taughtCardInputs(name);
+    if (!ins) return;
+    try {
+      var s = await apiRequest('/api/robot-arm/status');
+      var xyz = s && s.status && s.status.currentXYZ;
+      if (!xyz) throw new Error('arm position not available');
+      ins.x.value = xyz.x.toFixed(1); ins.y.value = xyz.y.toFixed(1); ins.z.value = xyz.z.toFixed(1);
+      taughtMsg('Filled ' + TAUGHT_LABELS[name] + ' from the arm. Press Save to keep it.', false);
+    } catch (e) { taughtMsg('Could not read the arm: ' + e.message, true); }
+  }
+
+  async function saveTaughtEdit(name) {
+    var ins = taughtCardInputs(name);
+    if (!ins) return;
+    try {
+      await apiRequest('/api/robot-arm/taught-positions', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: name, x: Number(ins.x.value), y: Number(ins.y.value), z: Number(ins.z.value) })
+      });
+      taughtMsg(TAUGHT_LABELS[name] + ' saved', false);
+      await loadTaughtPositions();
+    } catch (e) { taughtMsg('Not saved: ' + e.message, true); }
+  }
+
   async function loadTaughtPositions() {
     var grid = el('taughtGrid');
     if (!grid) return;
@@ -2067,14 +2099,34 @@
         var p = d.positions[name];
         var card = document.createElement('div');
         card.className = 'pos-card';
-        card.innerHTML =
-          '<div class="pos-card-header"><span class="pos-card-title">' + TAUGHT_LABELS[name] + '</span></div>' +
-          '<div style="font-size:0.78rem;color:var(--text-muted);margin-bottom:0.45rem">' +
-          'X ' + p.x + ' &nbsp; Y ' + p.y + ' &nbsp; Z ' + p.z + ' mm</div>' +
-          '<div class="pos-actions"><button class="ra-btn ra-btn-primary ra-btn-sm taught-move-btn" data-name="' + name + '">' +
-          '<i class="material-icons" style="font-size:14px">send</i> Move Here</button></div>';
+        var body;
+        if (taughtEditMode) {
+          var inp = function (axis) {
+            return '<label style="font-size:0.72rem;color:var(--text-muted)">' + axis.toUpperCase() +
+              ' <input class="ra-input taught-edit-' + axis + '" type="number" step="0.1" value="' + p[axis] + '" style="width:72px;padding:0.3rem 0.4rem"></label> ';
+          };
+          body = '<div style="margin-bottom:0.45rem">' + inp('x') + inp('y') + inp('z') + ' mm</div>' +
+            '<div class="pos-actions" style="gap:0.4rem">' +
+            '<button class="ra-btn ra-btn-ghost ra-btn-sm taught-usearm-btn" data-name="' + name + '" title="Fill with where the arm is now">Use Arm</button>' +
+            '<button class="ra-btn ra-btn-primary ra-btn-sm taught-save-btn" data-name="' + name + '">Save</button></div>';
+        } else {
+          body = '<div style="font-size:0.78rem;color:var(--text-muted);margin-bottom:0.45rem">' +
+            'X ' + p.x + ' &nbsp; Y ' + p.y + ' &nbsp; Z ' + p.z + ' mm</div>' +
+            '<div class="pos-actions"><button class="ra-btn ra-btn-primary ra-btn-sm taught-move-btn" data-name="' + name + '">' +
+            '<i class="material-icons" style="font-size:14px">send</i> Move Here</button></div>';
+        }
+        card.setAttribute('data-card', name);
+        card.innerHTML = '<div class="pos-card-header"><span class="pos-card-title">' + TAUGHT_LABELS[name] + '</span></div>' + body;
         grid.appendChild(card);
       });
+      var saves = grid.querySelectorAll('.taught-save-btn');
+      for (var s = 0; s < saves.length; s++) {
+        saves[s].addEventListener('click', function (ev) { saveTaughtEdit(ev.currentTarget.getAttribute('data-name')); });
+      }
+      var useArm = grid.querySelectorAll('.taught-usearm-btn');
+      for (var u = 0; u < useArm.length; u++) {
+        useArm[u].addEventListener('click', function (ev) { fillTaughtFromArm(ev.currentTarget.getAttribute('data-name')); });
+      }
       var btns = grid.querySelectorAll('.taught-move-btn');
       for (var i = 0; i < btns.length; i++) {
         btns[i].addEventListener('click', function (ev) { moveToTaught(ev.currentTarget.getAttribute('data-name')); });
@@ -2547,6 +2599,11 @@
     // Positions tab
     if ((b = el('taughtStopBtn')))   b.addEventListener('click', function () { taughtCycleRunning = false; withBtn(b, stopAll); });
     if ((b = el('taughtCycleBtn')))  b.addEventListener('click', runTaughtCycle);
+    if ((b = el('taughtEditBtn')))   b.addEventListener('click', function () {
+      taughtEditMode = !taughtEditMode;
+      var l = el('taughtEditLabel'); if (l) l.textContent = taughtEditMode ? 'Done Editing' : 'Edit Positions';
+      loadTaughtPositions();
+    });
     if ((b = el('posRefreshBtn')))   b.addEventListener('click', function () { withBtn(b, loadPositions); });
     if ((b = el('posTorqueOnBtn')))  b.addEventListener('click', function () { withBtn(b, function () { return setTorqueAll(true); }); });
     if ((b = el('posTorqueOffBtn'))) b.addEventListener('click', function () { withBtn(b, function () { return setTorqueAll(false); }); });

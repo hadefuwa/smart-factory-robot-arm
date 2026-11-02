@@ -829,6 +829,9 @@
                 <input class="ra-input" id="taughtSpeed" type="number" min="2" value="20" style="width:72px">
                 <label class="ra-label" style="margin:0;white-space:nowrap" for="speedLimit" title="Top speed any move is clamped to: web moves and PLC auto-move. Saved on the Pi.">Limit</label>
                 <input class="ra-input" id="speedLimit" type="number" min="2" max="1000" value="100" style="width:72px">
+                <button class="ra-btn ra-btn-ghost ra-btn-sm" id="taughtEditBtn" title="Edit the X/Y/Z of each taught position">
+                  <i class="material-icons" style="font-size:14px">edit</i> <span id="taughtEditLabel">Edit Positions</span>
+                </button>
                 <button class="ra-btn ra-btn-primary ra-btn-sm" id="taughtCycleBtn" title="Loop Pickup, Inspection, Pallet, Home until stopped">
                   <i class="material-icons" style="font-size:14px">loop</i> <span id="taughtCycleLabel">Cycle All</span>
                 </button>

@@ -3074,8 +3074,40 @@ def _manual_route_worker(name: str, speed: float):
         st['running'] = False
 
 
-@app.route('/api/robot-arm/taught-positions', methods=['GET'])
+@app.route('/api/robot-arm/taught-positions', methods=['GET', 'POST'])
 def robot_arm_taught_positions():
+    """GET lists the taught positions. POST {name, x, y, z} edits one and saves it on
+    the Pi (config.local.json), after checking the arm's IK can reach it."""
+    if request.method == 'POST':
+        data = request.get_json(silent=True) or {}
+        name = data.get('name')
+        if name not in _TAUGHT_ORDER:
+            return jsonify({'success': False, 'error': 'Unknown position'}), 400
+        try:
+            pt = {k: round(float(data[k]), 1) for k in ('x', 'y', 'z')}
+        except (TypeError, ValueError, KeyError):
+            return jsonify({'success': False, 'error': 'x, y and z must be numbers (mm)'}), 400
+        if not all(-1000 <= v <= 1000 for v in pt.values()):
+            return jsonify({'success': False, 'error': 'x, y and z must be within +/-1000 mm'}), 400
+        if manual_route_state['running']:
+            return jsonify({'success': False, 'error': 'A move is in progress; stop it first'}), 409
+        with robot_arm_bridge_lock:
+            if not (robot_arm_bridge_state.get('connected') and robot_arm_bridge_state.get('ws')):
+                return jsonify({'success': False, 'error': 'Robot arm bridge not connected, cannot check reachability'}), 503
+            try:
+                ik = send_robot_arm_command({
+                    'command': 'kinematicsInverseKinematics', 'targetPose': pt,
+                    'initialAngles': _seed_joint_angles_from_last_status() or [0, -10, 20, 0, 30, 0]})
+            except Exception as e:
+                return jsonify({'success': False, 'error': 'Reachability check failed: {}'.format(e)}), 503
+        if ik.get('type') != 'kinematicsInverseResult' or not ik.get('result'):
+            return jsonify({'success': False, 'error': 'Unreachable: the arm cannot get to X {x} Y {y} Z {z}'.format(**pt)}), 422
+        merged = {n: _taught_point(n) for n in _TAUGHT_ORDER}
+        merged[name] = pt
+        _save_local_robot_arm_key('taught_positions', merged)
+        log_event('manual', 'taught_position_edited',
+                  'Taught position {} set to X {x} Y {y} Z {z}'.format(name, **pt),
+                  severity=SEVERITY_INFO, name=name, **pt)
     return jsonify({'success': True, 'order': _TAUGHT_ORDER,
                     'positions': {n: _taught_point(n) for n in _TAUGHT_ORDER},
                     'route': dict(manual_route_state)})
