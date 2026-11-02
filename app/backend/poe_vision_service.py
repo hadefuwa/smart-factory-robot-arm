@@ -79,6 +79,13 @@ def load_model():
             return False
         try:
             from ultralytics import YOLO
+            # By default PyTorch spawns one thread per core and the 1 Hz inference then
+            # starves the arm bridge and the web server on this 4-core Pi.
+            try:
+                import torch
+                torch.set_num_threads(int(os.environ.get('SF2_TORCH_THREADS', '2')))
+            except Exception as e:
+                logger.warning(f"Could not limit torch threads: {e}")
             logger.info(f"Loading cube detector from {path}")
             _model = YOLO(path)
             _model_path = path
