@@ -2710,7 +2710,108 @@
     showMsg('Manual override OFF - PLC auto-move resumed');
   }
 
+  // ── Gripper (end-tool hobby servo) ─────────────────────────────────────────
+  var gripLoopRunning = false;
+
+  function initGripper() {
+    if (!el('gripSlider')) return;
+    var closedIn = el('gripClosedAngle'), openIn = el('gripOpenAngle');
+    try {
+      var saved = JSON.parse(localStorage.getItem('sf2.gripper') || 'null');
+      if (saved && isFinite(saved.closed) && isFinite(saved.open)) { closedIn.value = saved.closed; openIn.value = saved.open; }
+    } catch (_) {}
+
+    function angles() {
+      var c = Math.max(0, Math.min(180, Number(closedIn.value)));
+      var o = Math.max(0, Math.min(180, Number(openIn.value)));
+      return { closed: isFinite(c) ? c : 60, open: isFinite(o) ? o : 120 };
+    }
+    function msg(t, err) {
+      var m = el('gripMsg');
+      if (m) { m.textContent = t; m.style.color = err ? 'var(--status-error, #e55)' : 'var(--text-muted)'; }
+    }
+    function pctToAngle(p) { var a = angles(); return a.closed + (a.open - a.closed) * (p / 100); }
+    function showPct(p) {
+      el('gripPctLabel').textContent = Math.round(p) + '%';
+      el('gripAngleLabel').textContent = pctToAngle(p).toFixed(0) + '°';
+      el('gripSlider').value = p;
+      el('gripPctInput').value = Math.round(p);
+    }
+    async function setPct(p) {
+      p = Math.max(0, Math.min(100, Number(p)));
+      if (!isFinite(p)) return false;
+      showPct(p);
+      try {
+        var r = await cmd({ command: 'toolSetServoEnabledAndAngle', angle: Math.round(pctToAngle(p)) });
+        var b = (r && r.bridge_response) || r || {};
+        if (b.type === 'error') { msg(b.message || 'Gripper command failed', true); return false; }
+        msg('');
+        return true;
+      } catch (e) {
+        msg('Gripper command failed: ' + e.message, true);
+        return false;
+      }
+    }
+    var sleep = function (ms) { return new Promise(function (r) { setTimeout(r, ms); }); };
+    function setLoopUi(running, text) {
+      gripLoopRunning = running;
+      el('gripLoopStartBtn').disabled = running;
+      el('gripLoopStatus').textContent = text || '';
+    }
+
+    function saveCal() {
+      var a = angles();
+      try { localStorage.setItem('sf2.gripper', JSON.stringify(a)); } catch (_) {}
+      showPct(Number(el('gripSlider').value));
+    }
+    closedIn.addEventListener('change', saveCal);
+    openIn.addEventListener('change', saveCal);
+    el('gripSwapBtn').addEventListener('click', function () {
+      var t = closedIn.value; closedIn.value = openIn.value; openIn.value = t; saveCal();
+    });
+
+    el('gripOpenBtn').addEventListener('click', function () { setPct(100); });
+    el('gripCloseBtn').addEventListener('click', function () { setPct(0); });
+    el('gripGoBtn').addEventListener('click', function () { setPct(el('gripPctInput').value); });
+    el('gripPctInput').addEventListener('keydown', function (ev) { if (ev.key === 'Enter') setPct(el('gripPctInput').value); });
+    el('gripSlider').addEventListener('input', function () { showPct(Number(el('gripSlider').value)); });
+    el('gripSlider').addEventListener('change', function () { setPct(el('gripSlider').value); });
+    el('gripReleaseBtn').addEventListener('click', async function () {
+      gripLoopRunning = false;
+      try { await cmd({ command: 'toolSetServoEnabled', enabled: false }); msg('Gripper servo off'); }
+      catch (e) { msg('Failed: ' + e.message, true); }
+    });
+
+    el('gripLoopStopBtn').addEventListener('click', function () { gripLoopRunning = false; });
+    el('gripLoopStartBtn').addEventListener('click', async function () {
+      var n = Math.max(1, Math.min(1000, parseInt(el('gripLoopCount').value, 10) || 1));
+      var hold = Math.max(0.2, Number(el('gripLoopHold').value) || 1.5) * 1000;
+      setLoopUi(true, 'Starting...');
+      for (var i = 1; i <= n && gripLoopRunning; i++) {
+        el('gripLoopStatus').textContent = 'Cycle ' + i + ' / ' + n + ' - opening';
+        if (!(await setPct(100))) break;
+        await sleep(hold);
+        if (!gripLoopRunning) break;
+        el('gripLoopStatus').textContent = 'Cycle ' + i + ' / ' + n + ' - closing';
+        if (!(await setPct(0))) break;
+        await sleep(hold);
+      }
+      setLoopUi(false, gripLoopRunning ? 'Done' : 'Stopped');
+    });
+
+    // Show the servo's real position when the tab is first used.
+    cmd({ command: 'toolGetServoState' }).then(function (r) {
+      var b = (r && r.bridge_response) || r || {};
+      if (b.type === 'toolServoState' && isFinite(b.currentAngle)) {
+        var a = angles();
+        var p = a.open === a.closed ? 50 : (b.currentAngle - a.closed) / (a.open - a.closed) * 100;
+        showPct(Math.max(0, Math.min(100, p)));
+      } else { showPct(50); }
+    }).catch(function () { showPct(50); });
+  }
+
   function init() {
+    initGripper();
     initTabs();
     bindEvents();
     initXyzGraphCanvas();
