@@ -2750,10 +2750,26 @@ def open_robot_arm_bridge(host: str, port: int):
         send_robot_arm_command({'command': 'takeControl', 'clientName': 'sf2-backend'})
     except Exception as e:
         logger.warning(f'Could not take robot arm control session on connect: {e}')
+    try:
+        # The bridge forgets this on every restart, so push it on every connect.
+        send_robot_arm_command({'command': 'kinematicsSetLockedJoints', 'joints': _locked_joints_config()})
+    except Exception as e:
+        logger.warning(f'Could not apply locked joints on connect: {e}')
     log_event('robot', 'bridge_connected',
               f'robot arm bridge connected to {host}:{port}',
               severity=SEVERITY_INFO, host=host, port=port)
     return ws
+
+
+def _locked_joints_config() -> Dict[str, float]:
+    """Joints the IK holds at a fixed angle: config robot_arm.locked_joints, e.g. {"4": 0}."""
+    try:
+        cfg = (load_config().get('robot_arm') or {}).get('locked_joints')
+        if isinstance(cfg, dict):
+            return {str(int(k)): float(v) for k, v in cfg.items()}
+    except (TypeError, ValueError):
+        pass
+    return {'4': 0.0}
 
 
 def ensure_robot_arm_bridge_connected():
@@ -2805,6 +2821,7 @@ _ROBOT_ARM_EXPECTED_RESPONSE_TYPES = {
     'kinematicsGetInfo': {'kinematicsInfo'},
     'getEndTool': {'endTool'},
     'refreshEndTool': {'success'},
+    'kinematicsSetLockedJoints': {'kinematicsLockedJoints'},
     'toolSetServoEnabledAndAngle': {'success'},
     'toolSetServoEnabled': {'success'},
     'toolGetServoState': {'toolServoState'},
@@ -3193,6 +3210,29 @@ def _save_local_robot_arm_key(key: str, value: Any) -> None:
     with open(tmp_path, 'w') as f:
         json.dump(local, f, indent=2)
     os.replace(tmp_path, LOCAL_CONFIG_PATH)
+
+
+@app.route('/api/robot-arm/locked-joints', methods=['GET', 'POST'])
+def robot_arm_locked_joints():
+    """Joints the IK holds fixed. POST {joints: {"4": 0}} to set, {joints: {}} to unlock all.
+    Saved on the Pi and re-applied to the bridge on every connect."""
+    if request.method == 'POST':
+        data = request.get_json(silent=True) or {}
+        try:
+            joints = {str(int(k)): float(v) for k, v in (data.get('joints') or {}).items()}
+        except (TypeError, ValueError, AttributeError):
+            return jsonify({'success': False, 'error': 'joints must look like {"4": 0}'}), 400
+        if any(not 1 <= int(k) <= 6 or not -180 <= v <= 180 for k, v in joints.items()):
+            return jsonify({'success': False, 'error': 'joint 1-6, angle within +/-180'}), 400
+        _save_local_robot_arm_key('locked_joints', joints)
+        try:
+            with robot_arm_bridge_lock:
+                send_robot_arm_command({'command': 'kinematicsSetLockedJoints', 'joints': joints})
+        except Exception as e:
+            return jsonify({'success': False, 'error': 'Saved, but the bridge did not take it: {}'.format(e)}), 503
+        log_event('manual', 'locked_joints', 'IK locked joints set to {}'.format(joints or 'none'),
+                  severity=SEVERITY_INFO, joints=joints)
+    return jsonify({'success': True, 'joints': _locked_joints_config()})
 
 
 @app.route('/api/robot-arm/speed-limit', methods=['GET', 'POST'])

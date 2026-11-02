@@ -392,6 +392,19 @@ class RobotKinematics {
         // reports in register 3. activeEndToolId picks which one FK applies.
         this.endTools = {};
         this.activeEndToolId = 0;
+        // LOCAL PATCH (SF2): joints held at a fixed angle by the solvers, {zeroBasedIndex: degrees}.
+        this.lockedJoints = {};
+    }
+
+    // LOCAL PATCH (SF2): input is {"4": 0} (1-based joint number -> degrees); {} clears.
+    setLockedJoints(map) {
+        const out = {};
+        for (const [k, v] of Object.entries(map || {})) {
+            const j = parseInt(k, 10) - 1;
+            if (Number.isInteger(j) && j >= 0 && j < 6 && typeof v === 'number' && isFinite(v)) out[j] = v;
+        }
+        this.lockedJoints = out;
+        return Object.fromEntries(Object.entries(out).map(([j, v]) => [String(Number(j) + 1), v]));
     }
 
     loadURDF(urdfXml) {
@@ -696,6 +709,7 @@ class RobotKinematics {
                 angles.push(0);
             }
         }
+        for (const j of Object.keys(this.lockedJoints)) if (j < numJoints) angles[j] = this.lockedJoints[j];  // LOCAL PATCH (SF2)
         const seedAngles = angles.slice();
 
         const maxIterations = 800;
@@ -761,6 +775,12 @@ class RobotKinematics {
                 }
             }
 
+            // LOCAL PATCH (SF2): a locked joint can't help reach the target, so remove its
+            // column; the other joints then make up the position error on their own.
+            for (const lj of Object.keys(this.lockedJoints)) {
+                for (let r = 0; r < 3; r++) { Jpos[r][lj] = 0; if (Jori) Jori[r][lj] = 0; }
+            }
+
             // --- Null-space IK update ---
             // Primary: position via damped pseudoinverse. Secondary: orientation in null space.
             const Jpos_pinv = dampedPseudoinverse3xN(Jpos, numJoints, lambda);
@@ -783,6 +803,7 @@ class RobotKinematics {
             }
 
             for (let j = 0; j < numJoints; j++) {
+                if (this.lockedJoints[j] !== undefined) { angles[j] = this.lockedJoints[j]; continue; }  // LOCAL PATCH (SF2)
                 let delta = posStepSize * dq_primary[j];
                 if (dq_null) delta += nullSpaceGain * dq_null[j];
 
@@ -1105,6 +1126,7 @@ class RobotKinematics {
 
             // Intermediate: fast Jacobian transpose with warm start
             const angles = prevAngles.slice();
+            for (const lj of Object.keys(this.lockedJoints)) if (lj < numJoints) angles[lj] = this.lockedJoints[lj];  // LOCAL PATCH (SF2)
             for (let iter = 0; iter < fastMaxIter; iter++) {
                 const fk = this.forwardKinematics(angles);
                 const pos = fk.position;
@@ -1143,6 +1165,7 @@ class RobotKinematics {
 
                 const ss = baseStepSize / (1 + posErr / 60);
                 for (let j = 0; j < numJoints; j++) {
+                    if (this.lockedJoints[j] !== undefined) continue;  // LOCAL PATCH (SF2)
                     let grad = Jp[0][j] * errX + Jp[1][j] * errY + Jp[2][j] * errZ;
                     if (hasOri && Jo) grad += oriWeight * (Jo[0][j] * oErrX + Jo[1][j] * oErrY + Jo[2][j] * oErrZ);
                     const delta = ss * grad;

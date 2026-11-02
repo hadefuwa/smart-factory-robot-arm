@@ -30,3 +30,14 @@ Not copied on purpose: `install-service.sh`, `uninstall-service.sh`, `st3215-ser
 installer edits the Pi's boot config (`dtoverlay=miniuart-bt`); this Pi uses `dtoverlay=disable-bt`.
 Deploy with scp (the Pi has no internet) and build `node_modules` on Windows (`npm install --omit=dev`,
 serialport 13 ships linux-arm64 prebuilds).
+
+## Locked joints in IK (added 2026-11-02)
+
+The solvers can hold a joint at a fixed angle (used to keep J4 at 0, because with the tool free to tilt
+the null-space drift let J4 wander to about -28 degrees). Search for `LOCAL PATCH (SF2)`:
+
+- `kinematicsService.js`: `lockedJoints` + `setLockedJoints()`; honoured in `inverseKinematics`
+  (seed, Jacobian column zeroed, update skipped) and in the fast solver inside `computeLinearPath`.
+- `server.js`: command `kinematicsSetLockedJoints {joints: {"4": 0}}` (no control session needed).
+  The bridge forgets it on restart; the backend re-sends `robot_arm.locked_joints` (default `{"4": 0}`)
+  on every connect. Change it at runtime with POST `/api/robot-arm/locked-joints`.

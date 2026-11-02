@@ -47,6 +47,7 @@ const INSTANT_SERVER_COMMANDS = {
     kinematicsForwardKinematicsSteps: true,
     kinematicsForwardKinematicsBatch: true,
     kinematicsInverseKinematics: true,
+    kinematicsSetLockedJoints: true,   // LOCAL PATCH (SF2)
     kinematicsRefineOrientationWithAccuracy: true,
     kinematicsApplyToolSpin: true,
     kinematicsGetInfo: true,
@@ -936,6 +937,15 @@ async function handleCommand(ws, data) {
                 sendResponse({ type: 'kinematicsInverseResult', result: robotKinematics.inverseKinematics(data.targetPose, data.initialAngles) });
             } catch (error) {
                 sendResponse({ type: 'error', message: `Inverse kinematics failed: ${error.message}` });
+            }
+            break;
+        }
+
+        case 'kinematicsSetLockedJoints': {   // LOCAL PATCH (SF2): hold joints (e.g. {"4":0}) fixed in IK
+            try {
+                sendResponse({ type: 'kinematicsLockedJoints', joints: robotKinematics.setLockedJoints(data.joints) });
+            } catch (error) {
+                sendResponse({ type: 'error', message: `Set locked joints failed: ${error.message}` });
             }
             break;
         }
