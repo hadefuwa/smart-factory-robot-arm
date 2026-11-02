@@ -369,6 +369,29 @@ function matVec3(M, v) {
     return M.map(row => row[0]*v[0] + row[1]*v[1] + row[2]*v[2]);
 }
 
+// Gaussian elimination with partial pivoting for a small dense system (LOCAL PATCH, SF2).
+function solveLinearSystem(A, b) {
+    const n = b.length;
+    const M = A.map((row, i) => row.slice().concat([b[i]]));
+    for (let c = 0; c < n; c++) {
+        let p = c;
+        for (let r = c + 1; r < n; r++) if (Math.abs(M[r][c]) > Math.abs(M[p][c])) p = r;
+        if (Math.abs(M[p][c]) < 1e-12) return null;
+        if (p !== c) { const t = M[p]; M[p] = M[c]; M[c] = t; }
+        for (let r = c + 1; r < n; r++) {
+            const f = M[r][c] / M[c][c];
+            for (let k = c; k <= n; k++) M[r][k] -= f * M[c][k];
+        }
+    }
+    const x = new Array(n);
+    for (let r = n - 1; r >= 0; r--) {
+        let sum = M[r][n];
+        for (let k = r + 1; k < n; k++) sum -= M[r][k] * x[k];
+        x[r] = sum / M[r][r];
+    }
+    return x;
+}
+
 function nullSpaceProject(Jpos, Jpos_pinv, g, n) {
     const h = [0, 0, 0];
     for (let j = 0; j < n; j++) {
@@ -686,6 +709,105 @@ class RobotKinematics {
         return { angles: best, spinErrorDeg: bestErr };
     }
 
+    /**
+     * LOCAL PATCH (SF2): position + tool-axis IK solved together.
+     * The stock solver treats orientation as a weak null-space tiebreaker, so it
+     * leaves the tool tilted whenever the wrist would have to move. This stacks
+     * position (mm) and tool-axis error (scaled by `oriWeightMm` mm per unit
+     * vector error) into one damped-least-squares step over all unlocked joints.
+     * Joint limits are respected; a joint pinned at a limit has its column removed
+     * so the others take up the slack. Returns best effort, never null.
+     */
+    _stackedOrientationIK(target, desiredToolZ, startAngles, opts) {
+        const o = Object.assign({ maxIter: 300, posTolMm: 0.3, oriTol: 0.01, oriWeightMm: 60, lambda: 6 }, opts || {});
+        const n = this.joints.length;
+        const angles = startAngles.slice();
+        for (const j of Object.keys(this.lockedJoints)) if (j < n) angles[j] = this.lockedJoints[j];
+        const fd = 0.25;
+        const lim = (j) => (this.joints[j] && this.joints[j].limits) || {};
+        const clampJ = (a, j) => {
+            const l = lim(j);
+            if (typeof l.lowerDegrees === 'number' && a < l.lowerDegrees) return l.lowerDegrees;
+            if (typeof l.upperDegrees === 'number' && a > l.upperDegrees) return l.upperDegrees;
+            return a;
+        };
+        for (let j = 0; j < n; j++) angles[j] = clampJ(angles[j], j);
+
+        const evalPose = (a) => {
+            const fk = this.forwardKinematics(a);
+            const tz = toolZAxisFromMatrix(fk.rotation);
+            return {
+                p: fk.position, tz,
+                e: [target.x - fk.position.x, target.y - fk.position.y, target.z - fk.position.z,
+                    o.oriWeightMm * (desiredToolZ.x - tz.x), o.oriWeightMm * (desiredToolZ.y - tz.y), o.oriWeightMm * (desiredToolZ.z - tz.z)]
+            };
+        };
+        const summarise = (cur) => ({
+            posErr: Math.hypot(cur.e[0], cur.e[1], cur.e[2]),
+            oriErr: Math.hypot(cur.e[3], cur.e[4], cur.e[5]) / o.oriWeightMm
+        });
+
+        let cur = evalPose(angles);
+        for (let iter = 0; iter < o.maxIter; iter++) {
+            const s = summarise(cur);
+            if (s.posErr < o.posTolMm && s.oriErr < o.oriTol) break;
+
+            const J = [[], [], [], [], [], []];
+            for (let j = 0; j < n; j++) {
+                if (this.lockedJoints[j] !== undefined) { for (let r = 0; r < 6; r++) J[r][j] = 0; continue; }
+                const orig = angles[j];
+                angles[j] = orig + fd;
+                const f = this.forwardKinematics(angles);
+                angles[j] = orig;
+                const tz = toolZAxisFromMatrix(f.rotation);
+                const col = [(f.position.x - cur.p.x) / fd, (f.position.y - cur.p.y) / fd, (f.position.z - cur.p.z) / fd,
+                             o.oriWeightMm * (tz.x - cur.tz.x) / fd, o.oriWeightMm * (tz.y - cur.tz.y) / fd, o.oriWeightMm * (tz.z - cur.tz.z) / fd];
+                for (let r = 0; r < 6; r++) J[r][j] = col[r];
+            }
+            // DLS step: dq = Jt (J Jt + lambda^2 I)^-1 e. If a joint on a limit would be pushed
+            // further out, drop its column and solve again so the other joints take up the slack.
+            let dq = null;
+            for (let pass = 0; pass < 3; pass++) {
+                const A = [];
+                for (let r = 0; r < 6; r++) {
+                    A.push([]);
+                    for (let c = 0; c < 6; c++) {
+                        let sum = 0;
+                        for (let j = 0; j < n; j++) sum += J[r][j] * J[c][j];
+                        A[r].push(sum + (r === c ? o.lambda * o.lambda : 0));
+                    }
+                }
+                const y = solveLinearSystem(A, cur.e);
+                if (!y) { dq = null; break; }
+                dq = [];
+                let dropped = false;
+                for (let j = 0; j < n; j++) {
+                    let d = 0;
+                    for (let r = 0; r < 6; r++) d += J[r][j] * y[r];
+                    const l = lim(j);
+                    const outLow = typeof l.lowerDegrees === 'number' && angles[j] <= l.lowerDegrees + 1e-6 && d < 0;
+                    const outHigh = typeof l.upperDegrees === 'number' && angles[j] >= l.upperDegrees - 1e-6 && d > 0;
+                    if (outLow || outHigh) { for (let r = 0; r < 6; r++) J[r][j] = 0; dropped = true; d = 0; }
+                    dq.push(d);
+                }
+                if (!dropped) break;
+            }
+            if (!dq) break;
+            let moved = 0;
+            for (let j = 0; j < n; j++) {
+                if (this.lockedJoints[j] !== undefined) continue;
+                const d = Math.max(-4, Math.min(4, 0.7 * dq[j]));
+                const next = clampJ(angles[j] + d, j);
+                moved += Math.abs(next - angles[j]);
+                angles[j] = next;
+            }
+            cur = evalPose(angles);
+            if (moved < 1e-4) break;   // stuck against limits
+        }
+        const s = summarise(cur);
+        return { angles, posErr: s.posErr, oriErrDeg: Math.asin(Math.min(1, s.oriErr / 2)) * 2 * 180 / Math.PI };
+    }
+
     inverseKinematics(targetPose, initialAngles) {
         if (!this.isConfigured()) throw new Error('URDF not loaded');
         if (!targetPose || typeof targetPose.x !== 'number' || typeof targetPose.y !== 'number' || typeof targetPose.z !== 'number') {
@@ -711,6 +833,16 @@ class RobotKinematics {
         }
         for (const j of Object.keys(this.lockedJoints)) if (j < numJoints) angles[j] = this.lockedJoints[j];  // LOCAL PATCH (SF2)
         const seedAngles = angles.slice();
+
+        // LOCAL PATCH (SF2): with a tool direction requested, solve position and
+        // direction together. Falls through to the stock solver only if this one
+        // can't get the position right.
+        if (hasOrientationTarget) {
+            const st = this._stackedOrientationIK(targetPose, desiredToolZ, angles);
+            if (st && st.posErr <= 2.0) {
+                return this.applyToolSpin(st.angles, targetPose.orientation).angles;
+            }
+        }
 
         const maxIterations = 800;
         const positionToleranceMm = 0.3;
@@ -1122,6 +1254,18 @@ class RobotKinematics {
                 );
                 steps.push(fullAngles ? fullAngles.slice() : prevAngles.slice());
                 break;
+            }
+
+            // LOCAL PATCH (SF2): with a tool direction, intermediate waypoints use the
+            // same position+direction solver (warm-started, few iterations) so the
+            // tool stays upright along the whole path instead of snapping at the end.
+            if (hasOri) {
+                const st = this._stackedOrientationIK(wp, desiredZ, prevAngles, { maxIter: 40, posTolMm: 1.0, oriTol: 0.03 });
+                if (st && st.posErr <= 3.0) {
+                    steps.push(st.angles.slice());
+                    prevAngles = st.angles;
+                    continue;
+                }
             }
 
             // Intermediate: fast Jacobian transpose with warm start
