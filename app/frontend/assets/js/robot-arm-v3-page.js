@@ -2103,6 +2103,60 @@
     }
   }
 
+  // Loop Pickup -> Inspection -> Pallet -> Home until stopped. Driven from the page on
+  // purpose: closing the page or pressing Stop ends it. Each leg is the same safe route
+  // as the single buttons; the override is topped up each leg so it can't expire mid-loop.
+  var TAUGHT_CYCLE = ['pickup', 'inspection', 'pallet', 'home'];
+  var taughtCycleRunning = false;
+
+  function setTaughtCycleUi(running) {
+    taughtCycleRunning = running;
+    var l = el('taughtCycleLabel');
+    if (l) l.textContent = running ? 'Stop Cycle' : 'Cycle All';
+    var b = el('taughtCycleBtn');
+    if (b) b.disabled = !running && !plcAuto.manualOverride;
+    applyTaughtButtonState(running);
+  }
+
+  async function runTaughtCycle() {
+    if (taughtCycleRunning) { taughtCycleRunning = false; taughtMsg('Cycle stopping after this move...', false); return; }
+    if (!plcAuto.manualOverride) { taughtMsg('Turn on Manual Override first', true); return; }
+    setTaughtCycleUi(true);
+    var lap = 0;
+    try {
+      while (taughtCycleRunning) {
+        lap++;
+        for (var i = 0; i < TAUGHT_CYCLE.length && taughtCycleRunning; i++) {
+          var name = TAUGHT_CYCLE[i];
+          await apiRequest('/api/robot-arm/manual-override', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ enabled: true, duration_sec: 600 })
+          });
+          await apiRequest('/api/robot-arm/goto-taught', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ name: name, speed: getSharedSpeed() })
+          });
+          taughtMsg('Cycle lap ' + lap + ': moving to ' + TAUGHT_LABELS[name] + '...', false);
+          var done = false;
+          while (!done) {
+            await new Promise(function (r) { setTimeout(r, 500); });
+            var d = await apiRequest('/api/robot-arm/taught-positions');
+            var r = d.route || {};
+            if (!r.running) {
+              done = true;
+              if (r.error) throw new Error(r.error);
+            }
+          }
+        }
+      }
+      taughtMsg('Cycle stopped', false);
+    } catch (e) {
+      taughtMsg('Cycle stopped: ' + e.message, true);
+    } finally {
+      setTaughtCycleUi(false);
+    }
+  }
+
   function pollTaughtRoute() {
     if (taughtPollTimer) return;
     taughtPollTimer = window.setInterval(async function () {
@@ -2491,7 +2545,8 @@
     if ((b = el('faultCfgSaveBtn'))) b.addEventListener('click', function () { withBtn(b, saveFaultConfig); });
 
     // Positions tab
-    if ((b = el('taughtStopBtn')))   b.addEventListener('click', function () { withBtn(b, stopAll); });
+    if ((b = el('taughtStopBtn')))   b.addEventListener('click', function () { taughtCycleRunning = false; withBtn(b, stopAll); });
+    if ((b = el('taughtCycleBtn')))  b.addEventListener('click', runTaughtCycle);
     if ((b = el('posRefreshBtn')))   b.addEventListener('click', function () { withBtn(b, loadPositions); });
     if ((b = el('posTorqueOnBtn')))  b.addEventListener('click', function () { withBtn(b, function () { return setTorqueAll(true); }); });
     if ((b = el('posTorqueOffBtn'))) b.addEventListener('click', function () { withBtn(b, function () { return setTorqueAll(false); }); });
