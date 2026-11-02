@@ -3094,10 +3094,23 @@ def robot_arm_taught_positions():
         with robot_arm_bridge_lock:
             if not (robot_arm_bridge_state.get('connected') and robot_arm_bridge_state.get('ws')):
                 return jsonify({'success': False, 'error': 'Robot arm bridge not connected, cannot check reachability'}), 503
+            # The solver walks outward from a starting guess and a bad guess reports a
+            # reachable point as unreachable, so seed from the arm's live angles (refreshed
+            # now, the cached status can be old) and then from a few fixed poses.
             try:
-                ik = send_robot_arm_command({
-                    'command': 'kinematicsInverseKinematics', 'targetPose': pt,
-                    'initialAngles': _seed_joint_angles_from_last_status() or [0, -10, 20, 0, 30, 0]})
+                robot_arm_bridge_state['last_status'] = _get_bridge_status_with_xyz()
+            except Exception:
+                pass
+            seeds = [s for s in (_seed_joint_angles_from_last_status(),
+                                 [0, -10, 20, 0, 30, 0], [0, -30, 60, 0, 20, 0], [-30, -20, 60, 0, 20, 0],
+                                 [30, -20, 60, 0, 20, 0], [-85, -20, 60, 0, 20, 0]) if s]
+            ik = {}
+            try:
+                for seed in seeds:
+                    ik = send_robot_arm_command({
+                        'command': 'kinematicsInverseKinematics', 'targetPose': pt, 'initialAngles': seed})
+                    if ik.get('type') == 'kinematicsInverseResult' and ik.get('result'):
+                        break
             except Exception as e:
                 return jsonify({'success': False, 'error': 'Reachability check failed: {}'.format(e)}), 503
         if ik.get('type') != 'kinematicsInverseResult' or not ik.get('result'):
