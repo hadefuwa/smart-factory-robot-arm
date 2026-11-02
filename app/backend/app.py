@@ -787,6 +787,7 @@ def _ik_and_move_to_xyz(x: float, y: float, z: float, speed_mm_per_sec: float,
         'stepMm': step_mm,
         'speedMmPerSec': clamped_speed,
     }
+    orientation = orientation or _default_tool_orientation()
     if orientation:
         payload['desiredOrientation'] = orientation
 
@@ -2769,7 +2770,18 @@ def _locked_joints_config() -> Dict[str, float]:
             return {str(int(k)): float(v) for k, v in cfg.items()}
     except (TypeError, ValueError):
         pass
-    return {'4': 0.0}
+    return {}
+
+
+def _default_tool_orientation() -> Optional[Dict[str, float]]:
+    """Tool vector applied to every Cartesian move that doesn't pass its own: straight
+    down. Config robot_arm.tool_down (default true); false = position-only IK."""
+    try:
+        if (load_config().get('robot_arm') or {}).get('tool_down', True):
+            return dict(DEFAULT_TCP_DOWN_ORIENTATION)
+    except (TypeError, ValueError):
+        pass
+    return None
 
 
 def ensure_robot_arm_bridge_connected():
@@ -3124,8 +3136,11 @@ def robot_arm_taught_positions():
             ik = {}
             try:
                 for seed in seeds:
+                    tool_dir = _default_tool_orientation()
                     ik = send_robot_arm_command({
-                        'command': 'kinematicsInverseKinematics', 'targetPose': pt, 'initialAngles': seed})
+                        'command': 'kinematicsInverseKinematics',
+                        'targetPose': dict(pt, orientation=tool_dir) if tool_dir else pt,
+                        'initialAngles': seed})
                     if ik.get('type') == 'kinematicsInverseResult' and ik.get('result'):
                         break
             except Exception as e:
