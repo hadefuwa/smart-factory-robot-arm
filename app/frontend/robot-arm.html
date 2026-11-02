@@ -1036,9 +1036,9 @@
             <div class="ra-section-title">Servo overload protection (per joint)</div>
             <div style="font-size:0.85rem;color:var(--text-muted);max-width:760px;margin-bottom:0.75rem">
               <strong>Overload torque (0x24)</strong>: load % that counts as an overload. If the load stays above it for the
-              protection time (200 ms) the servo trips, and the collision stop then cuts torque on <em>all</em> joints and the arm goes limp.
+              protection time (0x23, 10 ms units: factory 2000 ms, Ben 500 ms) the servo trips, and the collision stop then cuts torque on <em>all</em> joints and the arm goes limp.
               <strong>Protective torque (0x22)</strong>: the torque % the servo drops to once it has tripped.
-              Defaults: 80 / 20. Values are written to the servo's EEPROM and survive a reboot.
+              Factory: 80 / 20. Ben's commissioning profile: 40 / 10. Values are written to the servo's EEPROM and survive a reboot.
               Keep overload torque <em>above</em> the joint's resting load (shown live below) or the arm will trip while holding still.
             </div>
             <table class="ra-table" style="width:100%;max-width:900px;border-collapse:collapse">
@@ -1053,7 +1053,7 @@
             <div class="ctrl-row" style="margin-top:0.75rem">
               <button class="ra-btn ra-btn-ghost" id="protReadBtn"><i class="material-icons" style="font-size:16px">refresh</i> Read all</button>
               <button class="ra-btn ra-btn-primary" id="protApplyAllBtn">Apply all</button>
-              <button class="ra-btn ra-btn-ghost" id="protDefaultsBtn">Fill defaults (80 / 20)</button>
+              <button class="ra-btn ra-btn-ghost" id="protDefaultsBtn">Fill Ben profile (40 / 10)</button>
               <button class="ra-btn ra-btn-ghost" id="protResetPeakBtn">Reset peaks</button>
               <label>Control password <input class="ra-input" id="protPassword" type="password" autocomplete="off" style="width:160px"></label>
             </div>

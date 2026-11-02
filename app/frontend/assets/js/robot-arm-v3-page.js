@@ -3010,7 +3010,7 @@
     el('protReadBtn').addEventListener('click', function () { readAll(true); });
     el('protApplyAllBtn').addEventListener('click', function () { applyJoints([1, 2, 3, 4, 5, 6]); });
     el('protDefaultsBtn').addEventListener('click', function () {
-      for (var j = 1; j <= 6; j++) { el('protOver' + j).value = 80; el('protProt' + j).value = 20; }
+      for (var j = 1; j <= 6; j++) { el('protOver' + j).value = 40; el('protProt' + j).value = 10; }
     });
     el('protResetPeakBtn').addEventListener('click', function () { protPeak = [0, 0, 0, 0, 0, 0]; });
 
