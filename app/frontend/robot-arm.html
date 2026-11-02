@@ -391,6 +391,9 @@
           <button class="ra-tab" data-tab="gripper">
             <i class="material-icons" style="font-size:16px">pan_tool</i> Gripper
           </button>
+          <button class="ra-tab" data-tab="protection">
+            <i class="material-icons" style="font-size:16px">health_and_safety</i> Protection
+          </button>
           <button class="ra-tab" data-tab="graphs">
             <i class="material-icons" style="font-size:16px">show_chart</i> Graphs
           </button>
@@ -1025,6 +1028,36 @@
             </div>
             <div style="font-size:0.8rem;color:var(--text-muted)">Saved in this browser. If Open closes the jaws, press Swap. Keep the range inside what the jaws can travel.</div>
             <div id="gripMsg" style="font-size:0.85rem;margin-top:0.5rem"></div>
+          </div>
+        </div>
+
+        <div class="ra-panel" id="tab-protection">
+          <div class="ra-section">
+            <div class="ra-section-title">Servo overload protection (per joint)</div>
+            <div style="font-size:0.85rem;color:var(--text-muted);max-width:760px;margin-bottom:0.75rem">
+              <strong>Overload torque (0x24)</strong>: load % that counts as an overload. If the load stays above it for the
+              protection time (200 ms) the servo trips, and the collision stop then cuts torque on <em>all</em> joints and the arm goes limp.
+              <strong>Protective torque (0x22)</strong>: the torque % the servo drops to once it has tripped.
+              Defaults: 80 / 20. Values are written to the servo's EEPROM and survive a reboot.
+              Keep overload torque <em>above</em> the joint's resting load (shown live below) or the arm will trip while holding still.
+            </div>
+            <table class="ra-table" style="width:100%;max-width:900px;border-collapse:collapse">
+              <thead><tr style="text-align:left">
+                <th>Joint</th><th>Load now</th><th>Peak</th>
+                <th>Overload torque % <span style="font-weight:normal">(0x24)</span></th>
+                <th>Protective torque % <span style="font-weight:normal">(0x22)</span></th>
+                <th>In servo</th><th></th>
+              </tr></thead>
+              <tbody id="protRows"></tbody>
+            </table>
+            <div class="ctrl-row" style="margin-top:0.75rem">
+              <button class="ra-btn ra-btn-ghost" id="protReadBtn"><i class="material-icons" style="font-size:16px">refresh</i> Read all</button>
+              <button class="ra-btn ra-btn-primary" id="protApplyAllBtn">Apply all</button>
+              <button class="ra-btn ra-btn-ghost" id="protDefaultsBtn">Fill defaults (80 / 20)</button>
+              <button class="ra-btn ra-btn-ghost" id="protResetPeakBtn">Reset peaks</button>
+              <label>Control password <input class="ra-input" id="protPassword" type="password" autocomplete="off" style="width:160px"></label>
+            </div>
+            <div id="protMsg" style="font-size:0.85rem;margin-top:0.5rem"></div>
           </div>
         </div>
 

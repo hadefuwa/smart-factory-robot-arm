@@ -2922,7 +2922,122 @@
     }).catch(function () { showPct(50); });
   }
 
+  // ── Protection tab: per-joint servo overload torque (0x24) / protective torque (0x22) ──
+  var PROT_ADDR_PROTECTIVE = 34;   // 0x22
+  var PROT_ADDR_OVERLOAD = 36;     // 0x24
+  var protServo = {};              // joint -> {overload, protective} as last read from the servo
+  var protPeak = [0, 0, 0, 0, 0, 0];
+  var protTimer = null;
+
+  function initProtection() {
+    var body = el('protRows');
+    if (!body) return;
+    var html = '';
+    for (var j = 1; j <= 6; j++) {
+      html += '<tr data-j="' + j + '">' +
+        '<td>J' + j + '</td>' +
+        '<td id="protLoad' + j + '">--</td>' +
+        '<td id="protPeak' + j + '">--</td>' +
+        '<td><input class="ra-input" id="protOver' + j + '" type="number" min="1" max="100" step="1" style="width:80px"></td>' +
+        '<td><input class="ra-input" id="protProt' + j + '" type="number" min="0" max="100" step="1" style="width:80px"></td>' +
+        '<td id="protCur' + j + '" style="color:var(--text-muted)">--</td>' +
+        '<td><button class="ra-btn ra-btn-ghost" data-apply="' + j + '">Apply</button></td>' +
+        '</tr>';
+    }
+    body.innerHTML = html;
+
+    function msg(t, err) {
+      var m = el('protMsg');
+      if (m) { m.textContent = t; m.style.color = err ? 'var(--status-error, #e55)' : 'var(--text-muted)'; }
+    }
+    function bridge(r) { return (r && r.bridge_response) || r || {}; }
+
+    async function readJoint(j) {
+      var b = bridge(await cmd({ command: 'readServoEepromRaw', joint: j }));
+      if (b.type !== 'servoEepromRaw' || !b.eepromBytes) throw new Error(b.message || ('J' + j + ' read failed'));
+      protServo[j] = { overload: b.eepromBytes[PROT_ADDR_OVERLOAD], protective: b.eepromBytes[PROT_ADDR_PROTECTIVE] };
+      el('protCur' + j).textContent = protServo[j].overload + ' / ' + protServo[j].protective;
+      return protServo[j];
+    }
+    async function readAll(fillInputs) {
+      msg('Reading…');
+      try {
+        for (var j = 1; j <= 6; j++) {
+          var v = await readJoint(j);
+          if (fillInputs) { el('protOver' + j).value = v.overload; el('protProt' + j).value = v.protective; }
+        }
+        msg('Read OK.');
+      } catch (e) { msg('Read failed: ' + e.message, true); }
+    }
+    async function writeReg(j, address, value, pw) {
+      var b = bridge(await cmd({ command: 'writeServoEepromRaw', joint: j, address: address, rawValue: value, password: pw }, 8));
+      if (b.type === 'error') throw new Error(b.message || 'write failed');
+    }
+    async function applyJoints(list) {
+      var pw = el('protPassword').value;
+      if (!pw) { msg('Enter the control password first.', true); return; }
+      var plan = [], warn = [];
+      for (var k = 0; k < list.length; k++) {
+        var j = list[k];
+        var over = Math.round(Number(el('protOver' + j).value));
+        var prot = Math.round(Number(el('protProt' + j).value));
+        if (!(over >= 1 && over <= 100) || !(prot >= 0 && prot <= 100)) { msg('J' + j + ': overload 1-100, protective 0-100.', true); return; }
+        var cur = protServo[j] || {};
+        if (over !== cur.overload || prot !== cur.protective) plan.push({ j: j, over: over, prot: prot, cur: cur });
+        if (over <= protPeak[j - 1]) warn.push('J' + j + ' (' + over + '% vs peak load ' + protPeak[j - 1].toFixed(0) + '%)');
+      }
+      if (!plan.length) { msg('Nothing to change.'); return; }
+      if (warn.length && !window.confirm('Overload torque is at or below the load already seen on: ' + warn.join(', ') +
+          '.\n\nThe servo can trip while holding still, and the collision stop will then cut torque on ALL joints and the arm will drop.\n\nSupport the arm and continue?')) {
+        msg('Cancelled.'); return;
+      }
+      try {
+        for (var i = 0; i < plan.length; i++) {
+          var p = plan[i];
+          // Raise the protective torque first when raising, lower the threshold last, so the pair is never briefly worse than either end state.
+          await writeReg(p.j, PROT_ADDR_PROTECTIVE, p.prot, pw);
+          await writeReg(p.j, PROT_ADDR_OVERLOAD, p.over, pw);
+          await readJoint(p.j);
+        }
+        msg('Applied to ' + plan.map(function (p) { return 'J' + p.j; }).join(', ') + '.');
+      } catch (e) { msg('Write failed: ' + e.message, true); }
+    }
+
+    body.addEventListener('click', function (ev) {
+      var t = ev.target.closest('[data-apply]');
+      if (t) applyJoints([Number(t.getAttribute('data-apply'))]);
+    });
+    el('protReadBtn').addEventListener('click', function () { readAll(true); });
+    el('protApplyAllBtn').addEventListener('click', function () { applyJoints([1, 2, 3, 4, 5, 6]); });
+    el('protDefaultsBtn').addEventListener('click', function () {
+      for (var j = 1; j <= 6; j++) { el('protOver' + j).value = 80; el('protProt' + j).value = 20; }
+    });
+    el('protResetPeakBtn').addEventListener('click', function () { protPeak = [0, 0, 0, 0, 0, 0]; });
+
+    // Live load: only polled while the tab is showing.
+    async function pollLoad() {
+      var panel = el('tab-protection');
+      if (!panel || !panel.classList.contains('active')) return;
+      try {
+        var res = await fetch('/api/robot-arm/status', { cache: 'no-store' });
+        var d = await res.json();
+        var joints = (d.status && d.status.joints) || [];
+        joints.forEach(function (jt) {
+          var i = jt.joint - 1;
+          if (i < 0 || i > 5 || typeof jt.load !== 'number') return;
+          var l = Math.abs(jt.load);
+          protPeak[i] = Math.max(protPeak[i], l);
+          el('protLoad' + jt.joint).textContent = l.toFixed(1) + '%';
+          el('protPeak' + jt.joint).textContent = protPeak[i].toFixed(1) + '%';
+        });
+      } catch (_) {}
+    }
+    protTimer = window.setInterval(pollLoad, 500);
+    document.querySelector('.ra-tab[data-tab="protection"]').addEventListener('click', function () { readAll(true); });
+  }
+
   function init() {
+    initProtection();
     initGripper();
     initTabs();
     bindEvents();

@@ -2834,6 +2834,8 @@ _ROBOT_ARM_EXPECTED_RESPONSE_TYPES = {
     'getEndTool': {'endTool'},
     'refreshEndTool': {'success'},
     'kinematicsSetLockedJoints': {'kinematicsLockedJoints'},
+    'readServoEepromRaw': {'servoEepromRaw'},
+    'writeServoEepromRaw': {'success'},
     'toolSetServoEnabledAndAngle': {'success'},
     'toolSetServoEnabled': {'success'},
     'toolGetServoState': {'toolServoState'},
