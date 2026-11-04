@@ -1961,7 +1961,7 @@
   // position cards' Move Here. It is remembered per browser; the top limit is
   // a backend setting (Limit box) shared with PLC auto-move.
   var SPEED_IDS = ['xyzSpeed', 'taughtSpeed'];
-  var speedLimitMax = 100;
+  var speedLimitMax = 1000;   // hard ceiling until the Pi reports the real limit; 100 here clamped a saved speed on every page load
 
   function getSharedSpeed() {
     for (var i = 0; i < SPEED_IDS.length; i++) {
