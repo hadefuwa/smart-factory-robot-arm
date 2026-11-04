@@ -2123,9 +2123,29 @@
             '<input type="checkbox" class="taught-cycle-chk" data-name="' + name + '"' +
             ((d.cycle_disabled || []).indexOf(name) === -1 ? ' checked' : '') + '> ' + (isAbove ? 'Use in route' : 'In cycle') + '</label>'
           : '';
-        card.innerHTML = '<div class="pos-card-header" style="display:flex;align-items:center"><span class="pos-card-title">' + TAUGHT_LABELS[name] + '</span>' + inCycle + '</div>' + body;
+        var zoneBadge = (d.tool_down && d.tool_down_zone && d.tool_down_zone[name] === false && name !== 'home')
+          ? '<div style="font-size:0.72rem;color:var(--status-danger);margin-bottom:0.35rem" title="The tool cannot point straight down at this point. A route to it is refused while Tool down is on.">Outside the tool-down zone</div>'
+          : '';
+        card.innerHTML = '<div class="pos-card-header" style="display:flex;align-items:center"><span class="pos-card-title">' + TAUGHT_LABELS[name] + '</span>' + inCycle + '</div>' + zoneBadge + body;
         grid.appendChild(card);
       });
+      var tdBox = el('taughtToolDown');
+      if (tdBox) {
+        tdBox.checked = !!d.tool_down;
+        if (!tdBox.getAttribute('data-bound')) {
+          tdBox.setAttribute('data-bound', '1');
+          tdBox.addEventListener('change', async function () {
+            try {
+              await apiRequest('/api/robot-arm/tool-down', {
+                method: 'POST', headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ enabled: tdBox.checked })
+              });
+              taughtMsg(tdBox.checked ? 'Tool down on: routes keep the tool vertical' : 'Tool down off', false);
+              loadTaughtPositions();
+            } catch (e) { tdBox.checked = !tdBox.checked; taughtMsg('Not changed: ' + e.message, true); }
+          });
+        }
+      }
       var tolBox = el('taughtTol');
       if (tolBox) {
         if (d.arrival_tolerance_mm != null && document.activeElement !== tolBox) tolBox.value = d.arrival_tolerance_mm;

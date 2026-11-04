@@ -33,6 +33,7 @@ from event_logger import log_event, read_recent_events, SEVERITY_INFO, SEVERITY_
 from camera_service import CameraService
 import poe_vision_service
 import defect_detector
+import tooldown_ik
 # DISABLED: Digital twin import commented out to reduce CPU usage
 # from digital_twin_stream_service import DigitalTwinStreamService, PLAYWRIGHT_AVAILABLE
 
@@ -2817,12 +2818,18 @@ def _locked_joints_config() -> Dict[str, float]:
 def _default_tool_orientation() -> Optional[Dict[str, float]]:
     """Tool vector applied to every Cartesian move that doesn't pass its own: straight
     down. Config robot_arm.tool_down (default true); false = position-only IK."""
-    try:
-        if (load_config().get('robot_arm') or {}).get('tool_down', False):
-            return dict(DEFAULT_TCP_DOWN_ORIENTATION)
-    except (TypeError, ValueError):
-        pass
+    # Deliberately always None now: the bridge's IK only treats tool direction as a weak
+    # tiebreaker. Tool-down is solved exactly in tooldown_ik.py and used by the taught-position
+    # route worker when robot_arm.tool_down is on (see _tool_down_enabled).
     return None
+
+
+def _tool_down_enabled() -> bool:
+    """Config robot_arm.tool_down (Positions tab 'Tool down' tick): routes keep the tool vertical."""
+    try:
+        return bool((load_config().get('robot_arm') or {}).get('tool_down', False))
+    except (TypeError, ValueError):
+        return False
 
 
 def ensure_robot_arm_bridge_connected():
@@ -3175,6 +3182,96 @@ def _route_failure_detail(st: dict, name: str, speed: float) -> str:
     return chr(10).join(lines)
 
 
+TOOLDOWN_STEP_MM = 15.0            # Cartesian spacing of the exact waypoints along a straight line
+TOOLDOWN_STEP_TOL_DEG = 4.0        # an intermediate waypoint counts as reached within this
+TOOLDOWN_FINAL_TOL_DEG = 2.5
+TOOLDOWN_MIN_STEP_S = 0.25
+TOOLDOWN_SPEED_MIN_STEPS = 30
+TOOLDOWN_SPEED_MAX_STEPS = 1200    # about 105 deg/s; Ben's guide suggests staying near 120 deg/s
+
+
+def _drive_joints(st: dict, targets: Dict[int, float], steps_per_sec: Dict[int, float],
+                  tol_deg: float, timeout_s: float, what: str) -> None:
+    """Send moveJoint for each joint in targets (degrees) and wait until every one is within
+    tol_deg, or has stopped moving (3 status reads in a row, the guide's completion test)."""
+    with robot_arm_bridge_lock:
+        ws = robot_arm_bridge_state.get('ws')
+        if not (ws and robot_arm_bridge_state.get('connected')):
+            raise RuntimeError('Robot arm bridge not connected')
+        ws.settimeout(10)
+        try:
+            for j, ang in targets.items():
+                resp = send_robot_arm_command({'command': 'moveJoint', 'joint': j, 'angle': float(ang),
+                                               'speed': int(steps_per_sec.get(j, 300))})
+                if resp.get('type') not in ('success', 'moving'):
+                    raise RuntimeError('{} refused (J{}): {}'.format(what, j, resp.get('message') or resp.get('type')))
+        finally:
+            ws.settimeout(3)
+    t0 = time.time()
+    idle = 0
+    while True:
+        if st['abort']:
+            raise RuntimeError('Stopped')
+        if _collision_latch():
+            _c = _collision_latch() or {}
+            raise RuntimeError('Collision stop: J{} {}, torque cut on all joints'.format(_c.get('joint', '?'), _c.get('reason', 'servo overload')))
+        if time.time() - t0 > timeout_s:
+            raise RuntimeError('{} timed out after {:.0f} s'.format(what, timeout_s))
+        time.sleep(0.2)
+        _refresh_bridge_status()
+        joints = {j.get('joint'): j for j in ((robot_arm_bridge_state.get('last_status') or {}).get('joints')) or []}
+        if not all(j in joints for j in targets):
+            continue
+        worst = max(abs(float(joints[j].get('angleDegrees', 0.0)) - targets[j]) for j in targets)
+        if worst <= tol_deg:
+            return
+        moving = any(joints[j].get('isMoving') for j in targets)
+        idle = idle + 1 if (not moving and time.time() - t0 > 1.0) else 0
+        if idle >= 3:
+            raise RuntimeError('{} stopped {:.1f} deg short of its target'.format(what, worst))
+
+
+def _tooldown_path(start_xyz, end_xyz, seed: List[float]) -> List[List[float]]:
+    """Exact tool-down joint solutions along the straight XYZ line start -> end, each chosen
+    closest to the previous one so no joint flips. Raises if any point is outside the zone."""
+    dist = _dist3(start_xyz, end_xyz)
+    n = max(1, int(math.ceil(dist / TOOLDOWN_STEP_MM)))
+    out, prev = [], seed
+    for k in range(1, n + 1):
+        f = k / n
+        p = tuple(start_xyz[i] + (end_xyz[i] - start_xyz[i]) * f for i in range(3))
+        sols = tooldown_ik.solve(p[0], p[1], p[2], seed=prev)
+        if not sols:
+            raise RuntimeError('({:.0f}, {:.0f}, {:.0f}) is outside the zone where the tool can point straight down'.format(*p))
+        out.append(sols[0])
+        prev = sols[0]
+    return out
+
+
+def _tooldown_move_leg(st: dict, wp, speed: float, label: str) -> None:
+    """Move the tip to wp in a straight line with the tool kept vertical: exact solves every
+    TOOLDOWN_STEP_MM, each sent as one coordinated joint move."""
+    cur = _current_arm_xyz({})
+    seed = _seed_joint_angles_from_last_status()
+    if cur is None or seed is None:
+        raise RuntimeError('Arm position unknown')
+    path = _tooldown_path(cur, wp, seed)
+    eff = max(2.0, _clamp_speed(speed))
+    prev_xyz, prev_ang = cur, seed
+    for k, ang in enumerate(path):
+        last = k == len(path) - 1
+        p_xyz = tuple(cur[i] + (wp[i] - cur[i]) * (k + 1) / len(path) for i in range(3))
+        dur = max(TOOLDOWN_MIN_STEP_S, _dist3(prev_xyz, p_xyz) / eff)
+        targets = {1: ang[0], 2: ang[1], 3: ang[2], 4: ang[3], 5: ang[4]}
+        sps = {}
+        for j, t in targets.items():
+            travel = abs(t - float(prev_ang[j - 1]))
+            sps[j] = max(TOOLDOWN_SPEED_MIN_STEPS, min(TOOLDOWN_SPEED_MAX_STEPS, travel * 11.37 / dur))
+        _drive_joints(st, targets, sps, TOOLDOWN_FINAL_TOL_DEG if last else TOOLDOWN_STEP_TOL_DEG,
+                      max(15.0, dur * 6 + 10), '{} step {}/{}'.format(label, k + 1, len(path)))
+        prev_xyz, prev_ang = p_xyz, ang
+
+
 def _manual_route_worker(name: str, speed: float):
     st = manual_route_state
     try:
@@ -3185,6 +3282,24 @@ def _manual_route_worker(name: str, speed: float):
             raise RuntimeError('Arm position unknown')
         target = _xyz_tuple(_taught_point(name))
         wps = _plan_route(current, _TAUGHT_STATION.get(name, 'other'), target)
+        tool_down = _tool_down_enabled()
+        if tool_down:
+            # Check the whole route is inside the tool-down zone BEFORE anything moves. A lift or
+            # approach waypoint that is out of the zone is dropped; the real targets must be in it.
+            keep = []
+            for idx, w in enumerate(wps):
+                is_last = idx == len(wps) - 1
+                if is_last and name == 'home':
+                    keep.append(w)          # Home is the all-zero joint pose, always tool-down
+                    continue
+                if tooldown_ik.reachable(w[0], w[1], w[2]):
+                    keep.append(w)
+                elif is_last:
+                    raise RuntimeError('{} at ({:.0f}, {:.0f}, {:.0f}) is outside the tool-down zone; '
+                                       're-teach it inside the zone or turn Tool down off'.format(name, w[0], w[1], w[2]))
+                else:
+                    logger.warning('Dropping waypoint (%.0f, %.0f, %.0f): outside the tool-down zone', *w)
+            wps = keep
         st['steps'] = len(wps)
         st['wps'] = wps
         home = _xyz_tuple(_taught_point('home'))
@@ -3199,6 +3314,9 @@ def _manual_route_worker(name: str, speed: float):
                 _go_home_joints(st)
                 break
             st['message'] = 'Moving to waypoint {}/{} ({:.0f}, {:.0f}, {:.0f})'.format(i + 1, len(wps), *wp)
+            if tool_down:
+                _tooldown_move_leg(st, wp, speed, 'Waypoint {}/{}'.format(i + 1, len(wps)))
+                continue
             with robot_arm_bridge_lock:
                 ws = robot_arm_bridge_state.get('ws')
                 if not (ws and robot_arm_bridge_state.get('connected')):
@@ -3303,7 +3421,20 @@ def robot_arm_taught_positions():
                     'cycle_disabled': _cycle_disabled(),
                     'route_via_home': _route_via_home(),
                     'arrival_tolerance_mm': _arrival_tolerance_mm(),
+                    'tool_down': _tool_down_enabled(),
+                    'tool_down_zone': {n: tooldown_ik.reachable(*_xyz_tuple(_taught_point(n))) for n in _TAUGHT_ORDER},
                     'route': dict(manual_route_state)})
+
+
+@app.route('/api/robot-arm/tool-down', methods=['POST'])
+def robot_arm_tool_down():
+    """Turn 'keep the tool pointing straight down' on or off for routed moves. Body: {enabled}."""
+    data = request.get_json(silent=True) or {}
+    enabled = bool(data.get('enabled', False))
+    _save_local_robot_arm_key('tool_down', enabled)
+    log_event('manual', 'tool_down', 'Tool down {}'.format('on' if enabled else 'off'),
+              severity=SEVERITY_INFO, enabled=enabled)
+    return jsonify({'success': True, 'tool_down': enabled})
 
 
 @app.route('/api/robot-arm/arrival-tolerance', methods=['POST'])
