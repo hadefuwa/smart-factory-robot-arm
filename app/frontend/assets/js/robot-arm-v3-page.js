@@ -2126,6 +2126,14 @@
         card.innerHTML = '<div class="pos-card-header" style="display:flex;align-items:center"><span class="pos-card-title">' + TAUGHT_LABELS[name] + '</span>' + inCycle + '</div>' + body;
         grid.appendChild(card);
       });
+      var gripCycleBox = el('taughtGripCycle');
+      if (gripCycleBox && !gripCycleBox.getAttribute('data-bound')) {
+        gripCycleBox.setAttribute('data-bound', '1');
+        try { gripCycleBox.checked = window.localStorage.getItem('sf2.cycleGripper') === '1'; } catch (_) {}
+        gripCycleBox.addEventListener('change', function () {
+          try { window.localStorage.setItem('sf2.cycleGripper', gripCycleBox.checked ? '1' : '0'); } catch (_) {}
+        });
+      }
       var tdBox = el('taughtToolDown');
       if (tdBox) {
         tdBox.checked = !!d.tool_down;
@@ -2231,6 +2239,7 @@
   // purpose: closing the page or pressing Stop ends it. Each leg is the same safe route
   // as the single buttons; the override is topped up each leg so it can't expire mid-loop.
   var TAUGHT_CYCLE = ['pickup', 'inspection', 'pallet', 'home'];
+  var GRIPPER_STATIONS = ['pickup', 'inspection', 'pallet'];   // where Cycle All can pause and cycle the gripper
   var taughtCycleRunning = false;
 
   function setTaughtCycleUi(running) {
@@ -2273,6 +2282,14 @@
               done = true;
               if (r.error) throw new Error(r.error);
             }
+          }
+          // At a station (not the above points or Home): pause and cycle the gripper once.
+          var gripBox = el('taughtGripCycle');
+          if (gripBox && gripBox.checked && GRIPPER_STATIONS.indexOf(name) !== -1 && taughtCycleRunning) {
+            if (!gripperCycleOnceFn) throw new Error('Gripper is not available on this page');
+            taughtMsg('Cycle lap ' + lap + ': at ' + TAUGHT_LABELS[name] + ', cycling the gripper...', false);
+            var gripOk = await gripperCycleOnceFn();
+            if (!gripOk) throw new Error('the gripper did not respond at ' + TAUGHT_LABELS[name] + ' (see the Gripper tab)');
           }
         }
       }
@@ -2953,6 +2970,7 @@
 
   // ── Gripper (end-tool hobby servo) ─────────────────────────────────────────
   var gripLoopRunning = false;
+  var gripperCycleOnceFn = null;   // set by initGripper: open, hold, close, hold; resolves true if the gripper answered
 
   function initGripper() {
     if (!el('gripSlider')) return;
@@ -3022,6 +3040,15 @@
       try { await cmd({ command: 'toolSetServoEnabled', enabled: false }); msg('Gripper servo off'); }
       catch (e) { msg('Failed: ' + e.message, true); }
     });
+
+    gripperCycleOnceFn = async function () {
+      var hold = Math.max(0.2, Number(el('gripLoopHold').value) || 1.5) * 1000;
+      if (!(await setPct(100))) return false;
+      await sleep(hold);
+      if (!(await setPct(0))) return false;
+      await sleep(hold);
+      return true;
+    };
 
     el('gripLoopStopBtn').addEventListener('click', function () { gripLoopRunning = false; });
     el('gripLoopStartBtn').addEventListener('click', async function () {

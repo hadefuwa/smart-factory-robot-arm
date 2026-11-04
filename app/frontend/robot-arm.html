@@ -840,6 +840,9 @@
                   <input type="checkbox" id="taughtToolDown" checked> Tool down
                 </label>
 
+                <label class="ra-label" style="margin:0;white-space:nowrap;display:flex;align-items:center;gap:0.3rem" title="In Cycle All, once the arm reaches Pickup, Inspection and Pallet (not the above points or Home), pause there and cycle the gripper once: open, hold, close, hold. The hold time is the Hold box on the Gripper tab.">
+                  <input type="checkbox" id="taughtGripCycle"> Cycle gripper at stations
+                </label>
                 <label class="ra-label" style="margin:0;white-space:nowrap" for="taughtTol" title="How close (mm) the tool tip must get to a waypoint to count as arrived. Saved on the Pi.">Tolerance (mm)</label>
                 <input class="ra-input" id="taughtTol" type="number" min="1" max="50" step="1" value="15" style="width:64px">
                 <label class="ra-label" style="margin:0;white-space:nowrap;display:flex;align-items:center;gap:0.3rem" title="Untick to go straight from one station to the next without stopping at Home in between">
