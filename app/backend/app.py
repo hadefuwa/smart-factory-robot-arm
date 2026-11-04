@@ -3159,7 +3159,16 @@ def _route_failure_detail(st: dict, name: str, speed: float) -> str:
             lines.append('Joints: ' + ', '.join('J{} {:.0f}° ({:.0f}% load)'.format(
                 j.get('joint'), float(j.get('angleDegrees', 0.0)), float(j.get('load', 0.0))) for j in joints))
         c = _collision_latch()
-        lines.append('Collision latch: ' + ('J{} {}'.format(c.get('joint'), c.get('reason')) if c else 'none'))
+        if c:
+            d = c.get('detail') or {}
+            extra = ''
+            if d.get('lastLoad') is not None:
+                extra = ' (last load reading {:.0f}%, peak {:.0f}% in the 3 s before)'.format(
+                    abs(float(d['lastLoad'])), float(d.get('peakLoad3s') or 0))
+            when = time.strftime('%H:%M:%S', time.localtime(c['at'] / 1000.0)) if c.get('at') else '?'
+            lines.append('Collision latch: J{} {} at {}{}'.format(c.get('joint'), c.get('reason'), when, extra))
+        else:
+            lines.append('Collision latch: none')
         lines.append('Tolerance {:.0f} mm, speed {:.0f} mm/s'.format(_arrival_tolerance_mm(), _clamp_speed(speed)))
     except Exception as e:  # diagnostics must never hide the real error
         lines.append('(no further detail: {})'.format(e))
@@ -3211,7 +3220,9 @@ def _manual_route_worker(name: str, speed: float):
                     raise RuntimeError('Stopped')
                 if _collision_latch():
                     _c = _collision_latch() or {}
-                    raise RuntimeError('Collision stop: J{} {}, torque cut on all joints'.format(_c.get('joint', '?'), _c.get('reason', 'servo overload')))
+                    raise RuntimeError('Collision stop: J{} {} at {}, torque cut on all joints'.format(
+                        _c.get('joint', '?'), _c.get('reason', 'servo overload'),
+                        time.strftime('%H:%M:%S', time.localtime(_c['at'] / 1000.0)) if _c.get('at') else '?'))
                 if time.time() > deadline:
                     if name == 'home' and i < len(wps) - 1:
                         # The lift is only clearance; Home itself is a joint move, so carry on.

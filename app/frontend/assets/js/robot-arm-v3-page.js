@@ -2792,6 +2792,29 @@
     return resp;
   }
 
+  // One-line explanation of a collision latch: which joint, when, how hard it was working.
+  function describeCollision(coll) {
+    var t = coll.at ? new Date(coll.at) : null;
+    var when = '';
+    if (t && !isNaN(t.getTime())) {
+      var ago = Math.max(0, Math.round((Date.now() - t.getTime()) / 1000));
+      when = ' at ' + t.toLocaleTimeString() + (ago < 3600 ? ' (' + (ago < 60 ? ago + ' s' : Math.round(ago / 60) + ' min') + ' ago)' : '');
+    }
+    var d = coll.detail || {};
+    var bits = [];
+    if (d.lastLoad != null) {
+      var age = d.lastLoadAgeMs != null ? ', ' + (d.lastLoadAgeMs / 1000).toFixed(1) + ' s before the trip' : '';
+      bits.push('last load reading ' + Math.abs(Math.round(d.lastLoad)) + '%' + age);
+    }
+    if (d.peakLoad3s != null) bits.push('peak ' + Math.round(d.peakLoad3s) + '% in the 3 s before');
+    if (d.angleDegrees != null) bits.push('J' + coll.joint + ' at ' + d.angleDegrees.toFixed(0) + '°');
+    if (d.voltage != null) bits.push(d.voltage.toFixed(1) + ' V');
+    if (d.temperature != null) bits.push(d.temperature + '°C');
+    return 'COLLISION STOP - joint ' + coll.joint + ' ' + coll.reason + when + '. ' +
+      (bits.length ? bits.join(', ') + '. ' : 'No load reading was captured. ') +
+      'Torque cut on all joints. Clear it, then re-enable torque.';
+  }
+
   function updatePlcAutoBadge() {
     var badge = el('plcAutoBadge');
     if (!badge) return;
@@ -2804,7 +2827,7 @@
     var hdrAlert = el('collisionAlert');
     if (hdrAlert) hdrAlert.style.display = coll ? 'flex' : 'none';
     if (coll) {
-      var cText = 'COLLISION STOP - joint ' + coll.joint + ' ' + coll.reason + ' (torque cut). Clear it, then re-enable torque.';
+      var cText = describeCollision(coll);
       var hdrText = el('collisionAlertText');
       if (hdrText) hdrText.textContent = cText;
       badge.textContent = 'Collision stop';   // full text and the Clear button live in the tab header

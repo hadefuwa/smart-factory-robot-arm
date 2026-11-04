@@ -549,11 +549,11 @@ function handleWorkerMessage(msg) {
     }
 
     if (msg.type === 'collisionStop') {
-        collisionState = { joint: msg.joint, reason: msg.reason, at: msg.at };
+        collisionState = { joint: msg.joint, reason: msg.reason, at: msg.at, detail: msg.detail || null };
         linearPathRunning  = false;   // stop feeding waypoints; moveJoint is refused while latched anyway
         linearPathClientWs = null;
         debugLog('[COLLISION] joint ' + msg.joint + ': ' + msg.reason + ' - torque cut, latched', true);
-        const alert = JSON.stringify({ type: 'collisionStop', joint: msg.joint, reason: msg.reason, at: msg.at });
+        const alert = JSON.stringify({ type: 'collisionStop', joint: msg.joint, reason: msg.reason, at: msg.at, detail: msg.detail || null });
         connectedClients.forEach((ws) => { if (ws.readyState === WebSocket.OPEN) ws.send(alert); });
         updateLed();
         return;

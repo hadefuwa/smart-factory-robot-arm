@@ -210,12 +210,39 @@ const servoTorqueEnabled  = new Array(JOINT_COUNT).fill(true);
 // torque on every joint, abort the path (via the parent) and LATCH: moveJoint
 // and torque-on are refused until clearCollision, because moveJoint otherwise
 // re-enables torque by itself. See LOCAL_PATCHES.md.
-let collisionLatch = null;   // { joint, reason, at } while latched
+let collisionLatch = null;   // { joint, reason, at, detail } while latched
+
+// Recent load readings per joint (about 3 s), so a collision can report how hard the
+// joint was working. The trip can happen between two polls, so these are the last readings
+// BEFORE the trip, not necessarily the load that tripped it.
+const LOAD_HISTORY_MS = 3000;
+const loadHistory = Array.from({ length: JOINT_COUNT }, () => []);
+function recordLoad(jointIndex, status) {
+    if (!status || typeof status.load !== 'number') return;
+    const h = loadHistory[jointIndex];
+    const now = Date.now();
+    h.push({ t: now, load: status.load });
+    while (h.length && now - h[0].t > LOAD_HISTORY_MS) h.shift();
+}
+function collisionDetail(jointNum) {
+    const idx = jointNum - 1;
+    const c = jointStatusCache[idx] || {};
+    const h = (loadHistory[idx] || []).filter((p) => Date.now() - p.t <= LOAD_HISTORY_MS);
+    const loads = h.map((p) => Math.abs(p.load));
+    return {
+        lastLoad: h.length ? h[h.length - 1].load : null,
+        lastLoadAgeMs: h.length ? Date.now() - h[h.length - 1].t : null,
+        peakLoad3s: loads.length ? Math.max.apply(null, loads) : null,
+        angleDegrees: typeof c.angleDegrees === 'number' ? c.angleDegrees : null,
+        voltage: typeof c.voltage === 'number' ? c.voltage : null,
+        temperature: typeof c.temperature === 'number' ? c.temperature : null
+    };
+}
 async function collisionStop(jointNum, reason) {
     if (collisionLatch) return;
-    collisionLatch = { joint: jointNum, reason, at: Date.now() };
+    collisionLatch = { joint: jointNum, reason, at: Date.now(), detail: collisionDetail(jointNum) };
     log(`[COLLISION] Joint ${jointNum}: ${reason} - cutting torque on all joints and latching`, true);
-    try { process.send({ type: 'collisionStop', joint: jointNum, reason, at: collisionLatch.at }); } catch (_) {}
+    try { process.send({ type: 'collisionStop', joint: jointNum, reason, at: collisionLatch.at, detail: collisionLatch.detail }); } catch (_) {}
     for (let i = 0; i < servoTorqueEnabled.length; i++) servoTorqueEnabled[i] = false;
     cachedTorqueEnabled = false;
     await Promise.allSettled(servos.map(async (sv) => { if (sv) await sv.stopServo(); }));
@@ -496,6 +523,7 @@ async function refreshAllJointStatusSyncRead() {
                 ...status,
                 stepPosition: status.position, readStale: false, lastGoodAt: Date.now()
             };
+            recordLoad(jointIndex, status);
         } else {
             const errMsg = result.reason && result.reason.message ? result.reason.message : String(result.reason);
             const isThermal = errMsg.toLowerCase().includes('temperature');
@@ -557,6 +585,7 @@ async function refreshSingleJointStatusFromBus(jointIndex) {
         }
         vlog(`[POLL] joint=${jointNum} pos=${status.position} angle=${status.angleDegrees.toFixed(1)} torque=${status.torqueEnabled} moving=${status.isMoving}`);
         jointStatusCache[jointIndex] = { joint: jointNum, available: true, ...status, stepPosition: status.position, readStale: false, lastGoodAt: Date.now() };
+        recordLoad(jointIndex, status);
     } catch (error) {
         const isThermal = error.message && error.message.toLowerCase().includes('temperature');
         if (error && error.isOverload) collisionStop(jointNum, 'servo overload');
