@@ -2123,40 +2123,12 @@
             '<input type="checkbox" class="taught-cycle-chk" data-name="' + name + '"' +
             ((d.cycle_disabled || []).indexOf(name) === -1 ? ' checked' : '') + '> ' + (isAbove ? 'Use in route' : 'In cycle') + '</label>'
           : '';
-        var zoneBadge = '';
-        if (d.tool_down && d.tool_down_tilt && name !== 'home') {
-          var need = d.tool_down_tilt[name];
-          var maxTilt = d.tool_down_max_tilt != null ? d.tool_down_max_tilt : 30;
-          if (need == null || need > maxTilt) {
-            zoneBadge = '<div style="font-size:0.72rem;color:var(--status-danger);margin-bottom:0.35rem" title="A route to this point is refused while Tool down is on. Raise Max tilt, re-teach the point, or turn Tool down off.">' +
-              (need == null ? 'Cannot be reached with the tool near vertical' : 'Needs the tool tilted ' + need + '&deg; (max ' + maxTilt + '&deg;)') + '</div>';
-          } else if (need > 0) {
-            zoneBadge = '<div style="font-size:0.72rem;color:var(--text-muted);margin-bottom:0.35rem" title="Exactly vertical is out of reach here, so the tool tilts by the smallest amount that reaches it.">Tool tilted ' + need + '&deg; here</div>';
-          }
-        }
-        card.innerHTML = '<div class="pos-card-header" style="display:flex;align-items:center"><span class="pos-card-title">' + TAUGHT_LABELS[name] + '</span>' + inCycle + '</div>' + zoneBadge + body;
+        card.innerHTML = '<div class="pos-card-header" style="display:flex;align-items:center"><span class="pos-card-title">' + TAUGHT_LABELS[name] + '</span>' + inCycle + '</div>' + body;
         grid.appendChild(card);
       });
       var tdBox = el('taughtToolDown');
       if (tdBox) {
         tdBox.checked = !!d.tool_down;
-        var tiltBox = el('taughtMaxTilt');
-        if (tiltBox && document.activeElement !== tiltBox && d.tool_down_max_tilt != null) tiltBox.value = d.tool_down_max_tilt;
-        if (tiltBox && !tiltBox.getAttribute('data-bound')) {
-          tiltBox.setAttribute('data-bound', '1');
-          tiltBox.addEventListener('change', async function () {
-            var want = Number(tiltBox.value);
-            if (!(want >= 0 && want <= 60)) { taughtMsg('Max tilt must be 0 to 60 degrees', true); return; }
-            try {
-              await apiRequest('/api/robot-arm/tool-down', {
-                method: 'POST', headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ max_tilt_deg: want })
-              });
-              taughtMsg('Max tool tilt set to ' + want + ' degrees', false);
-              loadTaughtPositions();
-            } catch (e) { taughtMsg('Max tilt not changed: ' + e.message, true); }
-          });
-        }
         if (!tdBox.getAttribute('data-bound')) {
           tdBox.setAttribute('data-bound', '1');
           tdBox.addEventListener('change', async function () {
@@ -2165,7 +2137,7 @@
                 method: 'POST', headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ enabled: tdBox.checked })
               });
-              taughtMsg(tdBox.checked ? 'Tool down on: routes keep the tool vertical' : 'Tool down off', false);
+              taughtMsg(tdBox.checked ? 'Tool down on: moves ask for the tool pointing straight down' : 'Tool down off', false);
               loadTaughtPositions();
             } catch (e) { tdBox.checked = !tdBox.checked; taughtMsg('Not changed: ' + e.message, true); }
           });

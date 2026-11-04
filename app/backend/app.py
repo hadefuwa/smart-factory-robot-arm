@@ -33,7 +33,6 @@ from event_logger import log_event, read_recent_events, SEVERITY_INFO, SEVERITY_
 from camera_service import CameraService
 import poe_vision_service
 import defect_detector
-import tooldown_ik
 # DISABLED: Digital twin import commented out to reduce CPU usage
 # from digital_twin_stream_service import DigitalTwinStreamService, PLAYWRIGHT_AVAILABLE
 
@@ -2949,29 +2948,20 @@ def _locked_joints_config() -> Dict[str, float]:
 def _default_tool_orientation() -> Optional[Dict[str, float]]:
     """Tool vector applied to every Cartesian move that doesn't pass its own: straight
     down. Config robot_arm.tool_down (default true); false = position-only IK."""
-    # Deliberately always None now: the bridge's IK only treats tool direction as a weak
-    # tiebreaker. Tool-down is solved exactly in tooldown_ik.py and used by the taught-position
-    # route worker when robot_arm.tool_down is on (see _tool_down_enabled).
+    # Ben's bridge solves 'straight down' exactly (kinematicsService.js, bb4035c) and falls back to its
+    # numerical solver, which can tilt the tool, when no vertical pose exists at that point.
+    if _tool_down_enabled():
+        return dict(DEFAULT_TCP_DOWN_ORIENTATION)
     return None
 
 
 def _tool_down_enabled() -> bool:
-    """Config robot_arm.tool_down (Positions tab 'Tool down' tick, default ON): routes keep the
-    tool as close to vertical as possible, up to tool_down_max_tilt_deg."""
+    """Config robot_arm.tool_down (Positions tab 'Tool down' tick, default ON): Cartesian moves ask
+    the bridge for the tool pointing straight down."""
     try:
         return bool((load_config().get('robot_arm') or {}).get('tool_down', True))
     except (TypeError, ValueError):
         return True
-
-
-def _tool_down_max_tilt() -> float:
-    """Largest tool tilt from vertical (degrees) a route may use when exactly vertical is out of
-    reach at a point. Config robot_arm.tool_down_max_tilt_deg, default 30, limited to 0-60."""
-    try:
-        v = float((load_config().get('robot_arm') or {}).get('tool_down_max_tilt_deg', 30.0))
-    except (TypeError, ValueError):
-        v = 30.0
-    return max(0.0, min(60.0, v))
 
 
 def ensure_robot_arm_bridge_connected():
@@ -3324,100 +3314,6 @@ def _route_failure_detail(st: dict, name: str, speed: float) -> str:
     return chr(10).join(lines)
 
 
-TOOLDOWN_STEP_MM = 15.0            # Cartesian spacing of the exact waypoints along a straight line
-TOOLDOWN_STEP_TOL_DEG = 4.0        # an intermediate waypoint counts as reached within this
-TOOLDOWN_FINAL_TOL_DEG = 2.5
-TOOLDOWN_MIN_STEP_S = 0.25
-TOOLDOWN_SPEED_MIN_STEPS = 30
-TOOLDOWN_SPEED_MAX_STEPS = 400     # about 35 deg/s per joint, hard cap
-TOOLDOWN_MAX_JOINT_DEG_S = 30.0    # no joint is asked to move faster than this, whatever the tip speed:
-                                   # a big reorientation (e.g. from a slumped pose) must not be done at tip speed
-
-
-def _drive_joints(st: dict, targets: Dict[int, float], steps_per_sec: Dict[int, float],
-                  tol_deg: float, timeout_s: float, what: str) -> None:
-    """Send moveJoint for each joint in targets (degrees) and wait until every one is within
-    tol_deg, or has stopped moving (3 status reads in a row, the guide's completion test)."""
-    with robot_arm_bridge_lock:
-        ws = robot_arm_bridge_state.get('ws')
-        if not (ws and robot_arm_bridge_state.get('connected')):
-            raise RuntimeError('Robot arm bridge not connected')
-        ws.settimeout(10)
-        try:
-            for j, ang in targets.items():
-                resp = send_robot_arm_command({'command': 'moveJoint', 'joint': j, 'angle': float(ang),
-                                               'speed': int(steps_per_sec.get(j, 300))})
-                if resp.get('type') not in ('success', 'moving'):
-                    raise RuntimeError('{} refused (J{}): {}'.format(what, j, resp.get('message') or resp.get('type')))
-        finally:
-            ws.settimeout(3)
-    t0 = time.time()
-    idle = 0
-    while True:
-        if st['abort']:
-            raise RuntimeError('Stopped')
-        if _collision_latch():
-            _c = _collision_latch() or {}
-            raise RuntimeError('Collision stop: J{} {}, torque cut on all joints'.format(_c.get('joint', '?'), _c.get('reason', 'servo overload')))
-        if time.time() - t0 > timeout_s:
-            raise RuntimeError('{} timed out after {:.0f} s'.format(what, timeout_s))
-        time.sleep(0.2)
-        _refresh_bridge_status()
-        joints = {j.get('joint'): j for j in ((robot_arm_bridge_state.get('last_status') or {}).get('joints')) or []}
-        if not all(j in joints for j in targets):
-            continue
-        worst = max(abs(float(joints[j].get('angleDegrees', 0.0)) - targets[j]) for j in targets)
-        if worst <= tol_deg:
-            return
-        moving = any(joints[j].get('isMoving') for j in targets)
-        idle = idle + 1 if (not moving and time.time() - t0 > 1.0) else 0
-        if idle >= 3:
-            raise RuntimeError('{} stopped {:.1f} deg short of its target'.format(what, worst))
-
-
-def _tooldown_path(start_xyz, end_xyz, seed: List[float]) -> List[List[float]]:
-    """Exact tool-down joint solutions along the straight XYZ line start -> end, each chosen
-    closest to the previous one so no joint flips. Raises if any point is outside the zone."""
-    dist = _dist3(start_xyz, end_xyz)
-    n = max(1, int(math.ceil(dist / TOOLDOWN_STEP_MM)))
-    out, prev = [], seed
-    for k in range(1, n + 1):
-        f = k / n
-        p = tuple(start_xyz[i] + (end_xyz[i] - start_xyz[i]) * f for i in range(3))
-        sols = tooldown_ik.solve(p[0], p[1], p[2], seed=prev, max_tilt=_tool_down_max_tilt())
-        if not sols:
-            raise RuntimeError('({:.0f}, {:.0f}, {:.0f}) cannot be reached with the tool within {:.0f} deg of vertical '
-                               '(raise Max tilt on the Positions tab or turn Tool down off)'.format(p[0], p[1], p[2], _tool_down_max_tilt()))
-        out.append(sols[0])
-        prev = sols[0]
-    return out
-
-
-def _tooldown_move_leg(st: dict, wp, speed: float, label: str) -> None:
-    """Move the tip to wp in a straight line with the tool kept vertical: exact solves every
-    TOOLDOWN_STEP_MM, each sent as one coordinated joint move."""
-    cur = _current_arm_xyz({})
-    seed = _seed_joint_angles_from_last_status()
-    if cur is None or seed is None:
-        raise RuntimeError('Arm position unknown')
-    path = _tooldown_path(cur, wp, seed)
-    eff = max(2.0, _clamp_speed(speed))
-    prev_xyz, prev_ang = cur, seed
-    for k, ang in enumerate(path):
-        last = k == len(path) - 1
-        p_xyz = tuple(cur[i] + (wp[i] - cur[i]) * (k + 1) / len(path) for i in range(3))
-        targets = {1: ang[0], 2: ang[1], 3: ang[2], 4: ang[3], 5: ang[4]}
-        max_travel = max(abs(t - float(prev_ang[j - 1])) for j, t in targets.items())
-        dur = max(TOOLDOWN_MIN_STEP_S, _dist3(prev_xyz, p_xyz) / eff, max_travel / TOOLDOWN_MAX_JOINT_DEG_S)
-        sps = {}
-        for j, t in targets.items():
-            travel = abs(t - float(prev_ang[j - 1]))
-            sps[j] = max(TOOLDOWN_SPEED_MIN_STEPS, min(TOOLDOWN_SPEED_MAX_STEPS, travel * 11.37 / dur))
-        _drive_joints(st, targets, sps, TOOLDOWN_FINAL_TOL_DEG if last else TOOLDOWN_STEP_TOL_DEG,
-                      max(15.0, dur * 6 + 10), '{} step {}/{}'.format(label, k + 1, len(path)))
-        prev_xyz, prev_ang = p_xyz, ang
-
-
 def _manual_route_worker(name: str, speed: float):
     st = manual_route_state
     try:
@@ -3432,24 +3328,6 @@ def _manual_route_worker(name: str, speed: float):
             # Home is a joint move to all zeros, so the lift is only clearance from where the arm is:
             # rise 60 mm, not all the way up to the nearest station's approach height.
             wps[0] = (wps[0][0], wps[0][1], min(wps[0][2], current[2] + LIFT_MIN_RISE_MM))
-        tool_down = _tool_down_enabled()
-        if tool_down:
-            # Check the whole route is inside the tool-down zone BEFORE anything moves. A lift or
-            # approach waypoint that is out of the zone is dropped; the real targets must be in it.
-            keep = []
-            for idx, w in enumerate(wps):
-                is_last = idx == len(wps) - 1
-                if is_last and name == 'home':
-                    keep.append(w)          # Home is the all-zero joint pose, always tool-down
-                    continue
-                if tooldown_ik.reachable(w[0], w[1], w[2], max_tilt=_tool_down_max_tilt()):
-                    keep.append(w)
-                elif is_last:
-                    raise RuntimeError('{} at ({:.0f}, {:.0f}, {:.0f}) cannot be reached with the tool within {:.0f} deg of vertical; '
-                                       're-teach it, raise Max tilt or turn Tool down off'.format(name, w[0], w[1], w[2], _tool_down_max_tilt()))
-                else:
-                    logger.warning('Dropping waypoint (%.0f, %.0f, %.0f): outside the tool-down zone', *w)
-            wps = keep
         st['steps'] = len(wps)
         st['wps'] = wps
         home = _xyz_tuple(_taught_point('home'))
@@ -3464,17 +3342,6 @@ def _manual_route_worker(name: str, speed: float):
                 _go_home_joints(st)
                 break
             st['message'] = 'Moving to waypoint {}/{} ({:.0f}, {:.0f}, {:.0f})'.format(i + 1, len(wps), *wp)
-            if tool_down:
-                try:
-                    _tooldown_move_leg(st, wp, speed, 'Waypoint {}/{}'.format(i + 1, len(wps)))
-                except RuntimeError as leg_err:
-                    # Going Home, the lift is only clearance: if the tool-down lift can't be done
-                    # (for example from a slumped, tilted pose) carry on to the joint-space Home.
-                    if name == 'home' and i < len(wps) - 1 and not str(leg_err).startswith(('Collision', 'Stopped')):
-                        logger.warning('Tool-down lift skipped on the way Home: %s', leg_err)
-                        continue
-                    raise
-                continue
             with robot_arm_bridge_lock:
                 ws = robot_arm_bridge_state.get('ws')
                 if not (ws and robot_arm_bridge_state.get('connected')):
@@ -3580,28 +3447,18 @@ def robot_arm_taught_positions():
                     'route_via_home': _route_via_home(),
                     'arrival_tolerance_mm': _arrival_tolerance_mm(),
                     'tool_down': _tool_down_enabled(),
-                    'tool_down_max_tilt': _tool_down_max_tilt(),
-                    'tool_down_tilt': {n: tooldown_ik.tilt_needed(*_xyz_tuple(_taught_point(n)), max_tilt=90) for n in _TAUGHT_ORDER},
                     'route': dict(manual_route_state)})
 
 
 @app.route('/api/robot-arm/tool-down', methods=['POST'])
 def robot_arm_tool_down():
-    """Tool-down for routed moves. Body (any of): {enabled, max_tilt_deg}."""
+    """Ask the bridge for the tool pointing straight down on Cartesian moves. Body: {enabled}."""
     data = request.get_json(silent=True) or {}
-    if 'enabled' in data:
-        _save_local_robot_arm_key('tool_down', bool(data['enabled']))
-    if 'max_tilt_deg' in data:
-        try:
-            tilt = float(data['max_tilt_deg'])
-        except (TypeError, ValueError):
-            return jsonify({'success': False, 'error': 'max_tilt_deg must be a number'}), 400
-        if not 0 <= tilt <= 60:
-            return jsonify({'success': False, 'error': 'max_tilt_deg must be between 0 and 60'}), 400
-        _save_local_robot_arm_key('tool_down_max_tilt_deg', tilt)
-    log_event('manual', 'tool_down', 'Tool down {} (max tilt {:.0f} deg)'.format('on' if _tool_down_enabled() else 'off', _tool_down_max_tilt()),
-              severity=SEVERITY_INFO, enabled=_tool_down_enabled(), max_tilt=_tool_down_max_tilt())
-    return jsonify({'success': True, 'tool_down': _tool_down_enabled(), 'tool_down_max_tilt': _tool_down_max_tilt()})
+    enabled = bool(data.get('enabled', True))
+    _save_local_robot_arm_key('tool_down', enabled)
+    log_event('manual', 'tool_down', 'Tool down {}'.format('on' if enabled else 'off'),
+              severity=SEVERITY_INFO, enabled=enabled)
+    return jsonify({'success': True, 'tool_down': enabled})
 
 
 @app.route('/api/robot-arm/arrival-tolerance', methods=['POST'])
