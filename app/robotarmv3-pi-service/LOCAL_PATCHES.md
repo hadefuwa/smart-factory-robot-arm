@@ -37,6 +37,8 @@ Merged with a 3-way merge (old mirror = base, this folder = ours, his current ma
 This brings 5fa281b (linear moves sent as one all-joint batch), 0421e66, 832f3e5, 7865a52 and 1f8f522.
 The three patches above (PORT, baud, collision stop) were re-applied by the merge and checked.
 
+Later the same day his `2d7fdb1` (J5 lower limit -60 deg; servo tool TCP offset 105 mm) was applied to `kinematics.urdf` unchanged.
+
 `kinematicsService.js` and `kinematics.urdf` are now **identical to Ben's**. Our locked-joint IK, the
 stacked position-plus-tool-direction solver and the widened J5 limit were removed so the solver matches
 his (they remain in git history: commits 0b9d1ce and earlier). One small remaining stub in `server.js`:
