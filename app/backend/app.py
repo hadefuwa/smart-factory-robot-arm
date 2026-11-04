@@ -3137,6 +3137,35 @@ def _go_home_joints(st: dict) -> None:
             raise RuntimeError('Home stopped {:.1f} deg short of joint zero'.format(worst))
 
 
+def _route_failure_detail(st: dict, name: str, speed: float) -> str:
+    """Multi-line explanation appended to a stopped route: the planned waypoints (with the
+    failing one marked), where the arm is now, joint angles and loads, and the settings in force."""
+    lines = []
+    try:
+        wps = st.get('wps') or []
+        step = st.get('step') or 0
+        if wps:
+            parts = []
+            for k, w in enumerate(wps, 1):
+                label = 'Home (all joints 0)' if (name == 'home' and k == len(wps)) else '({:.0f}, {:.0f}, {:.0f})'.format(*w)
+                parts.append(('>> ' if k == step else '') + '{}: {}'.format(k, label))
+            lines.append('Route: ' + '  |  '.join(parts))
+        last = robot_arm_bridge_state.get('last_status') or {}
+        cur = _current_arm_xyz({})
+        if cur is not None:
+            lines.append('Arm now at ({:.0f}, {:.0f}, {:.0f}) mm'.format(*cur))
+        joints = sorted(last.get('joints') or [], key=lambda j: j.get('joint', 0)) if isinstance(last, dict) else []
+        if joints:
+            lines.append('Joints: ' + ', '.join('J{} {:.0f}° ({:.0f}% load)'.format(
+                j.get('joint'), float(j.get('angleDegrees', 0.0)), float(j.get('load', 0.0))) for j in joints))
+        c = _collision_latch()
+        lines.append('Collision latch: ' + ('J{} {}'.format(c.get('joint'), c.get('reason')) if c else 'none'))
+        lines.append('Tolerance {:.0f} mm, speed {:.0f} mm/s'.format(_arrival_tolerance_mm(), _clamp_speed(speed)))
+    except Exception as e:  # diagnostics must never hide the real error
+        lines.append('(no further detail: {})'.format(e))
+    return chr(10).join(lines)
+
+
 def _manual_route_worker(name: str, speed: float):
     st = manual_route_state
     try:
@@ -3148,6 +3177,7 @@ def _manual_route_worker(name: str, speed: float):
         target = _xyz_tuple(_taught_point(name))
         wps = _plan_route(current, _TAUGHT_STATION.get(name, 'other'), target)
         st['steps'] = len(wps)
+        st['wps'] = wps
         home = _xyz_tuple(_taught_point('home'))
         for i, wp in enumerate(wps):
             if st['abort']:
@@ -3170,21 +3200,27 @@ def _manual_route_worker(name: str, speed: float):
                 finally:
                     ws.settimeout(3)
             if resp.get('type') not in ('success', 'moving', 'ikResult', 'linearPathStarted'):
-                raise RuntimeError('Move refused: {}'.format(resp.get('message') or resp.get('type')))
+                raise RuntimeError('Move to waypoint {}/{} ({:.0f}, {:.0f}, {:.0f}) was refused by the bridge: {}'.format(
+                    i + 1, len(wps), wp[0], wp[1], wp[2], resp.get('message') or resp.get('type')))
             tol = _arrival_tolerance_mm() if wp == home else _arrival_tolerance_mm()
             eff_speed = _clamp_speed(speed)
+            leg_t0 = time.time()
             deadline = time.time() + max(20.0, _dist3(current, wp) / eff_speed * 2 + 10)
             while True:
                 if st['abort']:
                     raise RuntimeError('Stopped')
                 if _collision_latch():
-                    raise RuntimeError('Collision stop: servo overload, torque cut')
+                    _c = _collision_latch() or {}
+                    raise RuntimeError('Collision stop: J{} {}, torque cut on all joints'.format(_c.get('joint', '?'), _c.get('reason', 'servo overload')))
                 if time.time() > deadline:
                     if name == 'home' and i < len(wps) - 1:
                         # The lift is only clearance; Home itself is a joint move, so carry on.
                         logger.warning('Lift to waypoint %d/%d timed out; continuing to Home', i + 1, len(wps))
                         break
-                    raise RuntimeError('Timed out before reaching waypoint {}/{}'.format(i + 1, len(wps)))
+                    gap = _dist3(current, wp)
+                    raise RuntimeError('Timed out before reaching waypoint {}/{} after {:.0f} s: still {:.0f} mm from ({:.0f}, {:.0f}, {:.0f}), '
+                                       'needs to be within {:.0f} mm'.format(i + 1, len(wps), time.time() - leg_t0,
+                                                                       gap, wp[0], wp[1], wp[2], tol))
                 time.sleep(0.3)
                 _refresh_bridge_status()
                 cur = _current_arm_xyz({})
@@ -3195,8 +3231,8 @@ def _manual_route_worker(name: str, speed: float):
         st['message'] = 'Arrived at {}'.format(name)
     except Exception as e:
         st['error'] = str(e)
-        st['message'] = 'Stopped: {}'.format(e)
-        logger.warning('Manual route to %s ended early: %s', name, e)
+        st['message'] = 'Stopped: {}{}{}'.format(e, chr(10), _route_failure_detail(st, name, speed))
+        logger.warning('Manual route to %s ended early: %s | %s', name, e, st['message'].replace(chr(10), ' | '))
     finally:
         st['running'] = False
 
