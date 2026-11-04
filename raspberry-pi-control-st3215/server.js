@@ -330,7 +330,7 @@ let lastKnownJointConfigs  = { count: 0, total: 6, joints: [] };
 let lastWorkerDiagnostics  = {};
 
 // Control session (one app at a time can move the arm).
-const controlSession = { ws: null, label: '', hostname: null, clientIp: null, since: null, lastMoveAt: null, locked: false, lockedUntil: null };
+const controlSession = { ws: null, label: '', hostname: null, clientIp: null, since: null, lastActivityAt: null, locked: false, lockedUntil: null };
 
 // ===== Control Session =====
 function normalizeClientIp(raw) {
@@ -353,16 +353,19 @@ function assignControlSession(ws, label) {
     controlSession.clientIp  = ws ? ws.clientIp : null;
     controlSession.hostname  = ws ? getWsClientHostname(ws) : null;
     controlSession.since     = Date.now();
-    controlSession.lastMoveAt = Date.now();
+    controlSession.lastActivityAt = Date.now();
 }
-function touchControlMoveActivity(ws) {
-    if (controlSession.ws === ws) controlSession.lastMoveAt = Date.now();
+// Any command that needed the control session counts as activity for the
+// idle timeout - moves, stops, tool commands, calibration reads/writes and
+// linear paths alike. Cache reads (getStatus etc.) do not.
+function touchControlActivity(ws) {
+    if (controlSession.ws === ws) controlSession.lastActivityAt = Date.now();
 }
 function releaseControlSession(ws) {
     if (controlSession.ws === ws) {
         controlSession.ws = null; controlSession.label = '';
         controlSession.hostname = null; controlSession.clientIp = null;
-        controlSession.since = null; controlSession.lastMoveAt = null;
+        controlSession.since = null; controlSession.lastActivityAt = null;
         controlSession.locked = false; controlSession.lockedUntil = null;
     }
 }
@@ -391,7 +394,13 @@ function pruneStaleControlSession() {
 }
 function requireControl(ws) {
     pruneStaleControlSession();
-    if (!controlSession.ws) { assignControlSession(ws, 'auto'); return { ok: true }; }
+    // Control is only ever granted by an explicit takeControl / lockControl.
+    // A bus write from a client that has not asked for it is refused, even
+    // when nobody holds control - otherwise any button in any app could
+    // start moving the arm without the operator meaning to take it over.
+    if (!controlSession.ws) {
+        return { ok: false, message: 'No app has arm control. Use Take control first.' };
+    }
     if (controlSession.ws !== ws) {
         const who = formatControlHolder(controlSession) || 'another client';
         return { ok: false, message: 'Arm control is held by ' + who + '. Only one app can move the arm at a time.' };
@@ -441,12 +450,12 @@ function broadcastControlStatus(extraForClient) {
     updateLed();
 }
 function releaseControlForIdle() {
-    if (!controlSession.ws || !controlSession.lastMoveAt) return;
+    if (!controlSession.ws || !controlSession.lastActivityAt) return;
     if (isControlLocked()) return; // locked sessions are exempt from the idle timeout
-    if (Date.now() - controlSession.lastMoveAt < CONTROL_IDLE_TIMEOUT_MS) return;
+    if (Date.now() - controlSession.lastActivityAt < CONTROL_IDLE_TIMEOUT_MS) return;
     const idleWs = controlSession.ws;
     releaseControlSession(idleWs);
-    broadcastControlStatus({ ws: idleWs, data: { message: 'Arm control released automatically after 5 minutes with no movement' } });
+    broadcastControlStatus({ ws: idleWs, data: { message: 'Arm control released automatically after 5 minutes with no commands' } });
     debugLog('Arm control released due to idle timeout');
 }
 
@@ -963,9 +972,10 @@ async function handleCommand(ws, data) {
             // Compute a Cartesian-linear path on the server and execute it with precise timing.
             // Requires the caller to hold the control session.
             if (!controlSession || controlSession.ws !== ws) {
-                sendResponse({ type: 'error', message: 'Control session required for linear move. Call takeControl first.' });
+                sendResponse({ type: 'error', message: 'Control session required for linear move. Call takeControl first.', controlRequired: true });
                 break;
             }
+            touchControlActivity(ws);
             if (linearPathRunning) {
                 sendResponse({ type: 'error', message: 'A linear path is already running. Abort it first.' });
                 break;
@@ -995,27 +1005,41 @@ async function handleCommand(ws, data) {
                 (async () => {
                     let prevAngles = startAngles;
                     const stepsPerDeg = 11.37; // ST3215 steps per degree
+                    // Each waypoint is sent as ONE batch for all joints, so the
+                    // worker writes every goal in the same bus slot. Sending six
+                    // separate moveJoint commands made the worker update joints
+                    // one at a time (with a status read-back and quiet gaps for
+                    // each), which took longer than the waypoint interval - the
+                    // joints fell out of step and the tip bowed off the line.
+                    // A small speed margin lets each joint reach its goal just
+                    // before the next waypoint despite the servo's acceleration
+                    // ramp, so lag does not build up differently per joint.
+                    const SPEED_MARGIN = 1.25;
+                    const startedAt = Date.now();
 
                     for (let i = 0; i < steps.length; i++) {
                         if (!linearPathRunning) break;
 
                         const angles = steps[i];
+                        const moves = [];
                         for (let j = 0; j < angles.length; j++) {
                             const travel = Math.abs(angles[j] - (prevAngles[j] || 0));
-                            const spd = Math.max(50, Math.round(travel * stepsPerDeg / (intervalMs / 1000)));
-                            if (servoWorker) {
-                                servoWorker.send({
-                                    type: 'immediateBusCommand',
-                                    command: 'moveJoint',
-                                    joint: j + 1,
-                                    angle: angles[j],
-                                    speed: spd,
-                                    clientId: ws.clientId
-                                });
-                            }
+                            const spd = Math.max(50, Math.round(SPEED_MARGIN * travel * stepsPerDeg / (intervalMs / 1000)));
+                            moves.push({ joint: j + 1, angle: angles[j], speed: spd });
+                        }
+                        if (servoWorker) {
+                            servoWorker.send({
+                                type: 'immediateBusCommand',
+                                command: 'moveJointsBatch',
+                                moves: moves,
+                                clientId: ws.clientId
+                            });
                         }
                         prevAngles = angles;
-                        await new Promise(resolve => setTimeout(resolve, intervalMs));
+                        // Pace against the wall clock so timer drift does not
+                        // stretch the move.
+                        const due = startedAt + (i + 1) * intervalMs;
+                        await new Promise(resolve => setTimeout(resolve, Math.max(0, due - Date.now())));
                     }
 
                     linearPathRunning  = false;
@@ -1094,9 +1118,7 @@ function startServer() {
                         ws.send(JSON.stringify(errPayload));
                         return;
                     }
-                    if (data.command === 'moveJoint' || data.command === 'setServo' || data.command === 'setServoAngle' || data.command === 'setAcceleration') {
-                        touchControlMoveActivity(ws);
-                    }
+                    touchControlActivity(ws);
                 }
 
                 // Servo EEPROM writes additionally require the control password, on

@@ -2,7 +2,7 @@
 
 This folder is `BenMatrixTSL/RobotArmv3` `raspberry-pi-control-st3215/` (pristine copy in
 `/raspberry-pi-control-st3215/`, see its UPSTREAM.md for the commit) plus the following.
-To update: copy his files over, then re-apply these two edits and the collision stop patch below.
+To update: copy his files over, then re-apply these two edits and the collision stop patch below (see the 2026-11-04 section at the end for the last merge).
 
 | File | Upstream line | Ours |
 |---|---|---|
@@ -31,13 +31,14 @@ installer edits the Pi's boot config (`dtoverlay=miniuart-bt`); this Pi uses `dt
 Deploy with scp (the Pi has no internet) and build `node_modules` on Windows (`npm install --omit=dev`,
 serialport 13 ships linux-arm64 prebuilds).
 
-## Locked joints in IK (added 2026-11-02)
+## Updated to Ben's latest (2026-11-04)
 
-The solvers can hold a joint at a fixed angle (used to keep J4 at 0, because with the tool free to tilt
-the null-space drift let J4 wander to about -28 degrees). Search for `LOCAL PATCH (SF2)`:
+Merged with a 3-way merge (old mirror = base, this folder = ours, his current main = theirs), no conflicts.
+This brings 5fa281b (linear moves sent as one all-joint batch), 0421e66, 832f3e5, 7865a52 and 1f8f522.
+The three patches above (PORT, baud, collision stop) were re-applied by the merge and checked.
 
-- `kinematicsService.js`: `lockedJoints` + `setLockedJoints()`; honoured in `inverseKinematics`
-  (seed, Jacobian column zeroed, update skipped) and in the fast solver inside `computeLinearPath`.
-- `server.js`: command `kinematicsSetLockedJoints {joints: {"4": 0}}` (no control session needed).
-  The bridge forgets it on restart; the backend re-sends `robot_arm.locked_joints` (default `{"4": 0}`)
-  on every connect. Change it at runtime with POST `/api/robot-arm/locked-joints`.
+`kinematicsService.js` and `kinematics.urdf` are now **identical to Ben's**. Our locked-joint IK, the
+stacked position-plus-tool-direction solver and the widened J5 limit were removed so the solver matches
+his (they remain in git history: commits 0b9d1ce and earlier). One small remaining stub in `server.js`:
+the `kinematicsSetLockedJoints` command still exists but replies with no locked joints, because our
+backend sends it on connect.

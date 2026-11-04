@@ -63,7 +63,7 @@
     <child link="link5"/>
     <origin xyz="0.08148 0 0" rpy="0 0 0"/>
     <axis xyz="0 -1 0"/>
-    <limit lower="-0.698132" upper="1.745329" effort="5" velocity="3"/>
+    <limit lower="-0.0872665" upper="1.5708" effort="5" velocity="3"/>
   </joint>
 
   <!-- ================= JOINT 6 ================= -->
