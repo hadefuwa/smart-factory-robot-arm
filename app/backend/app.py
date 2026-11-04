@@ -441,6 +441,14 @@ _ROUTE_STATIONS = {
 PLC_AUTO_HOME_WAYPOINT_TOLERANCE_MM = 5
 
 
+def _route_via_home() -> bool:
+    """Whether routes hop through Home between stations: config robot_arm.route_via_home (default true)."""
+    try:
+        return bool((load_config().get('robot_arm') or {}).get('route_via_home', True))
+    except (TypeError, ValueError):
+        return True
+
+
 def _cycle_disabled() -> list:
     """Taught positions the page's Cycle All skips: config robot_arm.cycle_disabled."""
     try:
@@ -667,7 +675,7 @@ def _plan_route(current, station: str, final):
     # this target's own 'above' point (e.g. moving to the next pallet slot).
     at_home = _dist3(pos, home) <= PLC_AUTO_HOME_WAYPOINT_TOLERANCE_MM
     at_above = above is not None and _dist3(pos, above) <= PLC_AUTO_TARGET_TOLERANCE_MM
-    if station != 'home' and not at_home and not at_above:
+    if station != 'home' and not at_home and not at_above and _route_via_home():
         wps.append(home)
     if above is not None:
         wps.append(above)
@@ -3179,7 +3187,19 @@ def robot_arm_taught_positions():
     return jsonify({'success': True, 'order': _TAUGHT_ORDER,
                     'positions': {n: _taught_point(n) for n in _TAUGHT_ORDER},
                     'cycle_disabled': _cycle_disabled(),
+                    'route_via_home': _route_via_home(),
                     'route': dict(manual_route_state)})
+
+
+@app.route('/api/robot-arm/route-via-home', methods=['POST'])
+def robot_arm_route_via_home():
+    """Turn the hop through Home between stations on or off. Body: {enabled}. Saved on the Pi."""
+    data = request.get_json(silent=True) or {}
+    enabled = bool(data.get('enabled', True))
+    _save_local_robot_arm_key('route_via_home', enabled)
+    log_event('manual', 'route_via_home', 'Routes {} Home between stations'.format('go via' if enabled else 'skip'),
+              severity=SEVERITY_INFO, enabled=enabled)
+    return jsonify({'success': True, 'route_via_home': enabled})
 
 
 @app.route('/api/robot-arm/taught-cycle', methods=['POST'])

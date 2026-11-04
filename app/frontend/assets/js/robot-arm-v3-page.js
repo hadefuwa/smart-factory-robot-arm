@@ -2126,6 +2126,22 @@
         card.innerHTML = '<div class="pos-card-header" style="display:flex;align-items:center"><span class="pos-card-title">' + TAUGHT_LABELS[name] + '</span>' + inCycle + '</div>' + body;
         grid.appendChild(card);
       });
+      var viaHome = el('taughtViaHome');
+      if (viaHome) {
+        viaHome.checked = d.route_via_home !== false;
+        if (!viaHome.getAttribute('data-bound')) {
+          viaHome.setAttribute('data-bound', '1');
+          viaHome.addEventListener('change', async function () {
+            try {
+              await apiRequest('/api/robot-arm/route-via-home', {
+                method: 'POST', headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ enabled: viaHome.checked })
+              });
+              taughtMsg(viaHome.checked ? 'Routes go via Home between stations' : 'Routes skip Home - straight from station to station', false);
+            } catch (e) { viaHome.checked = !viaHome.checked; taughtMsg('Not changed: ' + e.message, true); }
+          });
+        }
+      }
       var chks = grid.querySelectorAll('.taught-cycle-chk');
       for (var c = 0; c < chks.length; c++) {
         chks[c].addEventListener('change', async function (ev) {
