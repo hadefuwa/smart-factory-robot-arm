@@ -2274,24 +2274,45 @@
         if (!stops.length) throw new Error('Every cycle position is switched off - tick at least one "In cycle"');
         for (var i = 0; i < stops.length && taughtCycleRunning; i++) {
           var name = stops[i];
-          await apiRequest('/api/robot-arm/manual-override', {
-            method: 'POST', headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ enabled: true, duration_sec: 600 })
-          });
-          await apiRequest('/api/robot-arm/goto-taught', {
-            method: 'POST', headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ name: name, speed: getSharedSpeed() })
-          });
-          taughtMsg('Cycle lap ' + lap + ': moving to ' + TAUGHT_LABELS[name] + '...', false);
-          var done = false;
-          while (!done) {
-            await new Promise(function (r) { setTimeout(r, 500); });
-            var d = await apiRequest('/api/robot-arm/taught-positions');
-            var r = d.route || {};
-            if (!r.running) {
-              done = true;
-              if (r.error) throw new Error(r.error);
+          var collisionTries = 0;
+          for (;;) {
+            await apiRequest('/api/robot-arm/manual-override', {
+              method: 'POST', headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ enabled: true, duration_sec: 600 })
+            });
+            await apiRequest('/api/robot-arm/goto-taught', {
+              method: 'POST', headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ name: name, speed: getSharedSpeed() })
+            });
+            taughtMsg('Cycle lap ' + lap + ': moving to ' + TAUGHT_LABELS[name] + (collisionTries ? ' (retry ' + collisionTries + ' after a collision)' : '') + '...', false);
+            var done = false, routeErr = null;
+            while (!done) {
+              await new Promise(function (r) { setTimeout(r, 500); });
+              var d = await apiRequest('/api/robot-arm/taught-positions');
+              var r = d.route || {};
+              if (!r.running) { done = true; routeErr = r.error || null; }
             }
+            if (!routeErr) break;
+            // A collision stop: if auto-restart is on (and has not locked out), wait for the backend to clear it
+            // and turn torque back on, then carry on with this same stop instead of ending the cycle.
+            if (!/collision stop/i.test(routeErr) || !taughtCycleRunning) throw new Error(routeErr);
+            var st = await apiRequest('/api/robot-arm/status');
+            var ar = st.plc_auto && st.plc_auto.collision_auto_restart;
+            if (!ar || !ar.enabled) throw new Error(routeErr + ' - auto-restart is off, so the cycle stopped');
+            if (ar.locked_out) throw new Error(routeErr + ' - locked out after repeated collisions; reset it, then start the cycle again');
+            if (++collisionTries > 10) throw new Error(routeErr + ' - too many collisions at ' + TAUGHT_LABELS[name]);
+            taughtMsg('Collision at ' + TAUGHT_LABELS[name] + ': waiting for auto-restart, then retrying...', true);
+            var cleared = false;
+            for (var w = 0; w < 60 && taughtCycleRunning; w++) {
+              await new Promise(function (r) { setTimeout(r, 500); });
+              var st2 = await apiRequest('/api/robot-arm/status');
+              var arNow = st2.plc_auto && st2.plc_auto.collision_auto_restart;
+              if (arNow && arNow.locked_out) throw new Error(routeErr + ' - locked out after repeated collisions; reset it, then start the cycle again');
+              var js = (st2.status && st2.status.joints) || [];
+              if (!(st2.status && st2.status.collision) && js.length && js.every(function (j) { return j.torqueEnabled; })) { cleared = true; break; }
+            }
+            if (!cleared) throw new Error(routeErr + ' - the collision did not clear in time');
+            await new Promise(function (r) { setTimeout(r, 1000); });   // let the arm settle before retrying
           }
           // Pause at every stop, then (stations only) cycle the gripper.
           var pauseS = Math.max(0, Math.min(600, Number((el('taughtPause') || {}).value) || 0));
