@@ -2116,10 +2116,12 @@
             '<i class="material-icons" style="font-size:14px">send</i> Move Here</button></div>';
         }
         card.setAttribute('data-card', name);
-        var inCycle = TAUGHT_CYCLE.indexOf(name) !== -1
-          ? '<label style="font-size:0.75rem;color:var(--text-muted);display:flex;align-items:center;gap:0.3rem;margin-left:auto" title="Untick to skip this position in Cycle All">' +
+        var isAbove = /_above$/.test(name);
+        var inCycle = (TAUGHT_CYCLE.indexOf(name) !== -1 || isAbove)
+          ? '<label style="font-size:0.75rem;color:var(--text-muted);display:flex;align-items:center;gap:0.3rem;margin-left:auto" title="' +
+            (isAbove ? 'Untick to leave this approach point out of every route (the arm goes straight to the target)' : 'Untick to skip this position in Cycle All') + '">' +
             '<input type="checkbox" class="taught-cycle-chk" data-name="' + name + '"' +
-            ((d.cycle_disabled || []).indexOf(name) === -1 ? ' checked' : '') + '> In cycle</label>'
+            ((d.cycle_disabled || []).indexOf(name) === -1 ? ' checked' : '') + '> ' + (isAbove ? 'Use in route' : 'In cycle') + '</label>'
           : '';
         card.innerHTML = '<div class="pos-card-header" style="display:flex;align-items:center"><span class="pos-card-title">' + TAUGHT_LABELS[name] + '</span>' + inCycle + '</div>' + body;
         grid.appendChild(card);
@@ -2133,7 +2135,7 @@
               method: 'POST', headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({ name: nm, enabled: box.checked })
             });
-            taughtMsg(TAUGHT_LABELS[nm] + (box.checked ? ' is in the cycle' : ' will be skipped by Cycle All'), false);
+            taughtMsg(TAUGHT_LABELS[nm] + (/_above$/.test(nm) ? (box.checked ? ' is used in routes' : ' is left out of routes - the arm goes straight to the target') : (box.checked ? ' is in the cycle' : ' will be skipped by Cycle All')), false);
           } catch (e) { box.checked = !box.checked; taughtMsg('Not changed: ' + e.message, true); }
         });
       }

@@ -625,11 +625,15 @@ def _lift_waypoint(current):
     'above' height), return the point straight up at that station's 'above'
     height; otherwise None. Leaving a station always starts with this lift."""
     best, best_d = None, None
+    off = _cycle_disabled()   # an 'above' point switched off on the Positions tab only lifts the minimum
     for _st, (above, low, radius) in _ROUTE_STATIONS.items():
         a, p = _taught_point(above), _taught_point(low)
         d = math.hypot(current[0] - p['x'], current[1] - p['y'])
         if d <= radius and current[2] < a['z'] - 5 and (best_d is None or d < best_d):
-            best, best_d = (current[0], current[1], max(a['z'], current[2] + LIFT_MIN_RISE_MM)), d
+            rise = current[2] + LIFT_MIN_RISE_MM
+            if above not in off:
+                rise = max(a['z'], rise)
+            best, best_d = (current[0], current[1], rise), d
     return best
 
 
@@ -655,8 +659,9 @@ def _plan_route(current, station: str, final):
     above = None
     if station in _ROUTE_STATIONS:
         a_name, low_name, _r = _ROUTE_STATIONS[station]
-        a, p = _taught_point(a_name), _taught_point(low_name)
-        above = (final[0] + a['x'] - p['x'], final[1] + a['y'] - p['y'], final[2] + a['z'] - p['z'])
+        if a_name not in _cycle_disabled():   # switched off: go straight to the target, no approach point
+            a, p = _taught_point(a_name), _taught_point(low_name)
+            above = (final[0] + a['x'] - p['x'], final[1] + a['y'] - p['y'], final[2] + a['z'] - p['z'])
 
     # The home hop is skipped when the arm is already at home, or already at
     # this target's own 'above' point (e.g. moving to the next pallet slot).
