@@ -391,7 +391,7 @@ plc_auto_backend_state = {
     'no_command_since': 0.0,        # time.time() when we first saw zero command bits (0 = currently commanded)
     'route': None,                  # Planned waypoints for the current PLC target (see _next_route_waypoint)
 }
-PLC_AUTO_TARGET_TOLERANCE_MM = 20
+PLC_AUTO_TARGET_TOLERANCE_MM = 5
 PLC_AUTO_RESEND_INTERVAL_S = 2.0
 PLC_AUTO_ERROR_BACKOFF_BASE_S = 2.0      # First-failure backoff
 PLC_AUTO_ERROR_BACKOFF_MAX_S = 30.0      # Cap so we still recover when the arm comes back
@@ -438,7 +438,7 @@ _ROUTE_STATIONS = {
     'pallet':     ('pallet_above', 'pallet', 90),
     'quarantine': ('inspection_above', 'inspection', 60),
 }
-PLC_AUTO_HOME_WAYPOINT_TOLERANCE_MM = 30
+PLC_AUTO_HOME_WAYPOINT_TOLERANCE_MM = 5
 
 
 def _cycle_disabled() -> list:
