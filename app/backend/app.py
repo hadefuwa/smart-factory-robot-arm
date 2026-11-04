@@ -441,6 +441,17 @@ _ROUTE_STATIONS = {
 PLC_AUTO_HOME_WAYPOINT_TOLERANCE_MM = 30
 
 
+def _cycle_disabled() -> list:
+    """Taught positions the page's Cycle All skips: config robot_arm.cycle_disabled."""
+    try:
+        v = (load_config().get('robot_arm') or {}).get('cycle_disabled')
+        if isinstance(v, list):
+            return [str(n) for n in v]
+    except (TypeError, ValueError):
+        pass
+    return []
+
+
 def _taught_point(name: str) -> Dict[str, float]:
     """Return a taught position as {'x','y','z'}, config overriding defaults."""
     try:
@@ -3162,7 +3173,26 @@ def robot_arm_taught_positions():
                   severity=SEVERITY_INFO, name=name, **pt)
     return jsonify({'success': True, 'order': _TAUGHT_ORDER,
                     'positions': {n: _taught_point(n) for n in _TAUGHT_ORDER},
+                    'cycle_disabled': _cycle_disabled(),
                     'route': dict(manual_route_state)})
+
+
+@app.route('/api/robot-arm/taught-cycle', methods=['POST'])
+def robot_arm_taught_cycle():
+    """Include or skip a taught position in the page's Cycle All. Body: {name, enabled}.
+    Saved on the Pi so every browser sees the same list."""
+    data = request.get_json(silent=True) or {}
+    name = data.get('name')
+    if name not in _TAUGHT_ORDER:
+        return jsonify({'success': False, 'error': 'Unknown position'}), 400
+    disabled = [n for n in _cycle_disabled() if n != name]
+    if not data.get('enabled', True):
+        disabled.append(name)
+    _save_local_robot_arm_key('cycle_disabled', disabled)
+    log_event('manual', 'cycle_position_toggled',
+              '{} {} in Cycle All'.format(name, 'skipped' if name in disabled else 'included'),
+              severity=SEVERITY_INFO, name=name, enabled=name not in disabled)
+    return jsonify({'success': True, 'cycle_disabled': disabled})
 
 
 @app.route('/api/robot-arm/goto-taught', methods=['POST'])

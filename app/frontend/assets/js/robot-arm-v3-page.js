@@ -2116,9 +2116,27 @@
             '<i class="material-icons" style="font-size:14px">send</i> Move Here</button></div>';
         }
         card.setAttribute('data-card', name);
-        card.innerHTML = '<div class="pos-card-header"><span class="pos-card-title">' + TAUGHT_LABELS[name] + '</span></div>' + body;
+        var inCycle = TAUGHT_CYCLE.indexOf(name) !== -1
+          ? '<label style="font-size:0.75rem;color:var(--text-muted);display:flex;align-items:center;gap:0.3rem;margin-left:auto" title="Untick to skip this position in Cycle All">' +
+            '<input type="checkbox" class="taught-cycle-chk" data-name="' + name + '"' +
+            ((d.cycle_disabled || []).indexOf(name) === -1 ? ' checked' : '') + '> In cycle</label>'
+          : '';
+        card.innerHTML = '<div class="pos-card-header" style="display:flex;align-items:center"><span class="pos-card-title">' + TAUGHT_LABELS[name] + '</span>' + inCycle + '</div>' + body;
         grid.appendChild(card);
       });
+      var chks = grid.querySelectorAll('.taught-cycle-chk');
+      for (var c = 0; c < chks.length; c++) {
+        chks[c].addEventListener('change', async function (ev) {
+          var box = ev.currentTarget, nm = box.getAttribute('data-name');
+          try {
+            await apiRequest('/api/robot-arm/taught-cycle', {
+              method: 'POST', headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ name: nm, enabled: box.checked })
+            });
+            taughtMsg(TAUGHT_LABELS[nm] + (box.checked ? ' is in the cycle' : ' will be skipped by Cycle All'), false);
+          } catch (e) { box.checked = !box.checked; taughtMsg('Not changed: ' + e.message, true); }
+        });
+      }
       var saves = grid.querySelectorAll('.taught-save-btn');
       for (var s = 0; s < saves.length; s++) {
         saves[s].addEventListener('click', function (ev) { saveTaughtEdit(ev.currentTarget.getAttribute('data-name')); });
@@ -2178,8 +2196,11 @@
     try {
       while (taughtCycleRunning) {
         lap++;
-        for (var i = 0; i < TAUGHT_CYCLE.length && taughtCycleRunning; i++) {
-          var name = TAUGHT_CYCLE[i];
+        var skip = ((await apiRequest('/api/robot-arm/taught-positions')).cycle_disabled) || [];
+        var stops = TAUGHT_CYCLE.filter(function (n) { return skip.indexOf(n) === -1; });
+        if (!stops.length) throw new Error('Every cycle position is switched off - tick at least one "In cycle"');
+        for (var i = 0; i < stops.length && taughtCycleRunning; i++) {
+          var name = stops[i];
           await apiRequest('/api/robot-arm/manual-override', {
             method: 'POST', headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ enabled: true, duration_sec: 600 })
