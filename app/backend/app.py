@@ -3078,6 +3078,53 @@ def _refresh_bridge_status() -> bool:
     return True
 
 
+# Home is the all-zero joint pose (J1..J5 = 0 deg), reached by a joint-space move, not an
+# XYZ target: XYZ Home was not repeatable (the solver picked a different posture each time
+# and sag left the tip outside tolerance). J6 (wrist/tool roll) is left alone.
+HOME_JOINT_SPEED_STEPS_PER_SEC = 300      # about 26 deg/s
+HOME_JOINT_TOL_DEG = 3.0
+HOME_JOINT_TIMEOUT_S = 40.0
+
+
+def _go_home_joints(st: dict) -> None:
+    """Drive joints 1-5 to 0 deg and wait until they are there, or have stopped moving."""
+    with robot_arm_bridge_lock:
+        ws = robot_arm_bridge_state.get('ws')
+        if not (ws and robot_arm_bridge_state.get('connected')):
+            raise RuntimeError('Robot arm bridge not connected')
+        ws.settimeout(10)
+        try:
+            for j in range(1, 6):
+                resp = send_robot_arm_command({'command': 'moveJoint', 'joint': j, 'angle': 0.0,
+                                               'speed': HOME_JOINT_SPEED_STEPS_PER_SEC})
+                if resp.get('type') not in ('success', 'moving'):
+                    raise RuntimeError('Home move refused (J{}): {}'.format(j, resp.get('message') or resp.get('type')))
+        finally:
+            ws.settimeout(3)
+    t0 = time.time()
+    idle_polls = 0
+    while True:
+        if st['abort']:
+            raise RuntimeError('Stopped')
+        if _collision_latch():
+            raise RuntimeError('Collision stop: servo overload, torque cut')
+        if time.time() - t0 > HOME_JOINT_TIMEOUT_S:
+            raise RuntimeError('Timed out moving to joint-zero Home')
+        time.sleep(0.3)
+        _refresh_bridge_status()
+        joints = ((robot_arm_bridge_state.get('last_status') or {}).get('joints')) or []
+        arm = [j for j in joints if 1 <= j.get('joint', 0) <= 5]
+        if len(arm) < 5:
+            continue
+        worst = max(abs(float(j.get('angleDegrees', 0.0))) for j in arm)
+        if worst <= HOME_JOINT_TOL_DEG:
+            return
+        # The guide's completion test: no joint moving for 3 status reads in a row.
+        idle_polls = idle_polls + 1 if not any(j.get('isMoving') for j in arm) and time.time() - t0 > 1.5 else 0
+        if idle_polls >= 3:
+            raise RuntimeError('Home stopped {:.1f} deg short of joint zero'.format(worst))
+
+
 def _manual_route_worker(name: str, speed: float):
     st = manual_route_state
     try:
@@ -3096,6 +3143,10 @@ def _manual_route_worker(name: str, speed: float):
             if _collision_latch():
                 raise RuntimeError('Collision stop is latched; clear it first')
             st['step'] = i + 1
+            if name == 'home' and i == len(wps) - 1:
+                st['message'] = 'Moving to Home (all joints 0)'
+                _go_home_joints(st)
+                break
             st['message'] = 'Moving to waypoint {}/{} ({:.0f}, {:.0f}, {:.0f})'.format(i + 1, len(wps), *wp)
             with robot_arm_bridge_lock:
                 ws = robot_arm_bridge_state.get('ws')
@@ -3117,6 +3168,10 @@ def _manual_route_worker(name: str, speed: float):
                 if _collision_latch():
                     raise RuntimeError('Collision stop: servo overload, torque cut')
                 if time.time() > deadline:
+                    if name == 'home' and i < len(wps) - 1:
+                        # The lift is only clearance; Home itself is a joint move, so carry on.
+                        logger.warning('Lift to waypoint %d/%d timed out; continuing to Home', i + 1, len(wps))
+                        break
                     raise RuntimeError('Timed out before reaching waypoint {}/{}'.format(i + 1, len(wps)))
                 time.sleep(0.3)
                 _refresh_bridge_status()
@@ -3515,6 +3570,54 @@ def robot_arm_command():
             ws.settimeout(recv_timeout)
             try:
                 response = send_robot_arm_command(payload)
+            finally:
+                ws.settimeout(3)
+            return jsonify({'success': True, 'bridge_response': response})
+        except Exception as e:
+            robot_arm_bridge_state['last_error'] = str(e)
+            return jsonify({'success': False, 'error': str(e)}), 500
+
+
+ROBOT_ARM_CONTROL_PASSWORD_FILE = os.environ.get(
+    'ROBOT_ARM_CONTROL_PASSWORD_FILE', '/etc/robot-arm-st3215/control-password')
+# Protection tab registers the backend will write without the operator typing the
+# control password: address -> (min, max). Everything else (Calibration page) still
+# needs the password in the request, so the generic passthrough stays gated.
+PROTECTION_WRITE_RANGES = {34: (0, 100), 36: (1, 100)}   # 0x22 protective, 0x24 overload torque
+
+
+@app.route('/api/robot-arm/protection-write', methods=['POST'])
+def robot_arm_protection_write():
+    """
+    Set one servo's Protective torque (0x22) or Overload torque (0x24).
+    Body: { "joint": 1-6, "address": 34|36, "rawValue": int }
+    The control password is read from the Pi's password file here, so the Protection
+    tab doesn't ask for it. Only these two registers are accepted.
+    """
+    data = request.get_json(silent=True) or {}
+    joint, address, value = data.get('joint'), data.get('address'), data.get('rawValue')
+    if not isinstance(joint, int) or isinstance(joint, bool) or not 1 <= joint <= 6:
+        return jsonify({'success': False, 'error': 'joint must be 1-6'}), 400
+    rng = PROTECTION_WRITE_RANGES.get(address)
+    if rng is None:
+        return jsonify({'success': False, 'error': 'address must be 34 (0x22) or 36 (0x24)'}), 400
+    if not isinstance(value, int) or isinstance(value, bool) or not rng[0] <= value <= rng[1]:
+        return jsonify({'success': False, 'error': f'value must be {rng[0]}-{rng[1]}'}), 400
+    try:
+        with open(ROBOT_ARM_CONTROL_PASSWORD_FILE, 'r', encoding='utf-8') as fh:
+            password = fh.read().rstrip('\r\n')
+    except OSError as e:
+        return jsonify({'success': False, 'error': f'Control password file unreadable: {e.strerror}'}), 500
+
+    with robot_arm_bridge_lock:
+        if not robot_arm_bridge_state.get('connected'):
+            return jsonify({'success': False, 'error': 'Robot arm bridge not connected'}), 503
+        try:
+            ws = robot_arm_bridge_state['ws']
+            ws.settimeout(8)
+            try:
+                response = send_robot_arm_command({'command': 'writeServoEepromRaw', 'joint': joint,
+                                                   'address': address, 'rawValue': value, 'password': password})
             finally:
                 ws.settimeout(3)
             return jsonify({'success': True, 'bridge_response': response})
