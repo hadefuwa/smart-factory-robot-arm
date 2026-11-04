@@ -2126,6 +2126,16 @@
         card.innerHTML = '<div class="pos-card-header" style="display:flex;align-items:center"><span class="pos-card-title">' + TAUGHT_LABELS[name] + '</span>' + inCycle + '</div>' + body;
         grid.appendChild(card);
       });
+      var pauseBox = el('taughtPause');
+      if (pauseBox && !pauseBox.getAttribute('data-bound')) {
+        pauseBox.setAttribute('data-bound', '1');
+        try { var sp = window.localStorage.getItem('sf2.cyclePause'); if (sp != null) pauseBox.value = sp; } catch (_) {}
+        pauseBox.addEventListener('change', function () {
+          var v = Math.max(0, Math.min(600, Number(pauseBox.value) || 0));
+          pauseBox.value = v;
+          try { window.localStorage.setItem('sf2.cyclePause', String(v)); } catch (_) {}
+        });
+      }
       var gripCycleBox = el('taughtGripCycle');
       if (gripCycleBox && !gripCycleBox.getAttribute('data-bound')) {
         gripCycleBox.setAttribute('data-bound', '1');
@@ -2283,7 +2293,13 @@
               if (r.error) throw new Error(r.error);
             }
           }
-          // At a station (not the above points or Home): pause and cycle the gripper once.
+          // Pause at every stop, then (stations only) cycle the gripper.
+          var pauseS = Math.max(0, Math.min(600, Number((el('taughtPause') || {}).value) || 0));
+          for (var left = pauseS; left > 0 && taughtCycleRunning; left -= 0.25) {
+            taughtMsg('Cycle lap ' + lap + ': pausing at ' + TAUGHT_LABELS[name] + ' (' + Math.ceil(left) + ' s)', false);
+            await new Promise(function (r) { setTimeout(r, Math.min(250, left * 1000)); });
+          }
+          // At a station (not the above points or Home): cycle the gripper once.
           var gripBox = el('taughtGripCycle');
           if (gripBox && gripBox.checked && GRIPPER_STATIONS.indexOf(name) !== -1 && taughtCycleRunning) {
             if (!gripperCycleOnceFn) throw new Error('Gripper is not available on this page');
