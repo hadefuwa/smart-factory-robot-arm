@@ -406,6 +406,13 @@
           <button class="ra-tab" data-tab="commslog">
             <i class="material-icons" style="font-size:16px">manage_search</i> Comms Log
           </button>
+          <!-- Collision alert: shown on every tab while the bridge's collision latch is set -->
+          <div id="collisionAlert" role="alert" style="display:none;margin-left:auto;align-self:center;align-items:center;gap:0.6rem;padding:0.25rem 0.5rem 0.25rem 0.8rem;border:1px solid var(--status-danger);border-radius:999px;background:rgba(220,38,38,0.12)">
+            <span id="collisionAlertText" style="color:var(--status-danger);font-size:0.78rem;font-weight:700"></span>
+            <button class="ra-btn ra-btn-danger ra-btn-sm" id="clearCollisionBtnHdr" title="Clear the collision latch. Torque stays off until you enable it.">
+              <i class="material-icons" style="font-size:14px">restart_alt</i> Clear Collision
+            </button>
+          </div>
         </div>
 
         <!-- ═══════════════════════════════════════════════════════ -->

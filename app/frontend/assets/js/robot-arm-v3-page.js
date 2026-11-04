@@ -2688,8 +2688,8 @@
       });
     }
 
-    var clrBtn = el('clearCollisionBtn');
-    if (clrBtn) {
+    function bindClearCollision(clrBtn) {
+      if (!clrBtn) return;
       clrBtn.addEventListener('click', async function () {
         if (!window.confirm('Clear the collision stop?\n\nCheck the arm is clear of whatever it hit. Torque stays OFF until you turn it on.')) return;
         try {
@@ -2702,6 +2702,8 @@
         updatePlcAutoBadge();
       });
     }
+    bindClearCollision(el('clearCollisionBtn'));
+    bindClearCollision(el('clearCollisionBtnHdr'));
 
     // Auto-move master switch (persisted on the Pi, see /api/robot-arm/auto-move-enabled)
     var autoTog = el('autoMoveEnabledToggle');
@@ -2802,8 +2804,12 @@
     var coll = plcAuto.backend && plcAuto.backend.collision;
     var clrBtn = el('clearCollisionBtn');
     if (clrBtn) clrBtn.style.display = coll ? '' : 'none';
+    var hdrAlert = el('collisionAlert');
+    if (hdrAlert) hdrAlert.style.display = coll ? 'flex' : 'none';
     if (coll) {
       var cText = 'COLLISION STOP - joint ' + coll.joint + ' ' + coll.reason + ' (torque cut). Clear it, then re-enable torque.';
+      var hdrText = el('collisionAlertText');
+      if (hdrText) hdrText.textContent = cText;
       badge.textContent = cText;
       badge.className = 'plc-auto-badge offline';
       if (!taughtPollTimer) taughtMsg(cText, true);
