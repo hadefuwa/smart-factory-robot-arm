@@ -96,7 +96,7 @@ factory P/D/I values), `robotarmv3-pi.service` (our systemd unit, replacing his
 | `7865a526` | 2026-10-30 | Consistent read-only message when control is missing | Cosmetic |
 | `1f8f5225` | 2026-10-28 | Pendant stops taking control automatically on connect | Not our code |
 
-His guide text also changed: the lock password is no longer `MatrixRA123`. It is a control password
+His guide text also changed: the fixed lock password in the old guide is gone. It is now a control password
 read from `/etc/robot-arm-st3215/control-password`, created with `set-control-password.sh`
 (see his `MULTI_CLIENT.md`).
 
