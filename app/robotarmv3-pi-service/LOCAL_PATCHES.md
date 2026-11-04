@@ -44,3 +44,7 @@ stacked position-plus-tool-direction solver and the widened J5 limit were remove
 his (they remain in git history: commits 0b9d1ce and earlier). One small remaining stub in `server.js`:
 the `kinematicsSetLockedJoints` command still exists but replies with no locked joints, because our
 backend sends it on connect.
+
+## Collision detail (2026-11-04)
+
+The collision latch now carries `detail` ({lastLoad, lastLoadAgeMs, peakLoad3s, angleDegrees, voltage, temperature}) from a 3 s per-joint load history kept in `servoWorker.js` (`recordLoad`, `collisionDetail`), passed through `server.js` in `status.collision` and the `collisionStop` alert. The load is the last polled reading before the trip; the trip itself can fall between two polls, so it can be lower than the servo's overload threshold.
