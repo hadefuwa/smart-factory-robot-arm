@@ -2806,7 +2806,7 @@ def _default_tool_orientation() -> Optional[Dict[str, float]]:
     """Tool vector applied to every Cartesian move that doesn't pass its own: straight
     down. Config robot_arm.tool_down (default true); false = position-only IK."""
     try:
-        if (load_config().get('robot_arm') or {}).get('tool_down', True):
+        if (load_config().get('robot_arm') or {}).get('tool_down', False):
             return dict(DEFAULT_TCP_DOWN_ORIENTATION)
     except (TypeError, ValueError):
         pass
