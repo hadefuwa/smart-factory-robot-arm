@@ -2708,6 +2708,22 @@
       });
     }
 
+    function saveCollisionAutoRestart() {
+      var on = el('collAutoEnabled'), delay = el('collAutoDelay'), msg = el('collAutoMsg');
+      var maxC = el('collAutoMax'), win = el('collAutoWindow');
+      if (!on || !delay || !maxC || !win) return;
+      apiRequest('/api/robot-arm/collision-auto-restart', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ enabled: on.checked, delay_s: Number(delay.value), max_collisions: Number(maxC.value), window_s: Number(win.value) })
+      }).then(function (r) {
+        if (msg) { msg.textContent = r.collision_auto_restart.enabled ? 'Saved: restarts after ' + r.collision_auto_restart.delay_s + ' s; locks out at ' + r.collision_auto_restart.max_collisions + ' collisions in ' + r.collision_auto_restart.window_s + ' s' : 'Saved: auto-restart off'; msg.style.color = 'var(--status-success)'; }
+      }).catch(function (e) {
+        if (msg) { msg.textContent = 'Not saved: ' + e.message; msg.style.color = 'var(--status-danger)'; }
+      });
+    }
+    if (el('collAutoEnabled')) el('collAutoEnabled').addEventListener('change', saveCollisionAutoRestart);
+    ['collAutoDelay', 'collAutoMax', 'collAutoWindow'].forEach(function (id) { if (el(id)) el(id).addEventListener('change', saveCollisionAutoRestart); });
+
     function bindClearCollision(clrBtn) {
       if (!clrBtn) return;
       clrBtn.addEventListener('click', async function () {
@@ -2813,7 +2829,7 @@
   }
 
   // One-line explanation of a collision latch: which joint, when, how hard it was working.
-  function describeCollision(coll) {
+  function describeCollision(coll, ar) {
     var t = coll.at ? new Date(coll.at) : null;
     var when = '';
     if (t && !isNaN(t.getTime())) {
@@ -2832,7 +2848,11 @@
     if (d.temperature != null) bits.push(d.temperature + '°C');
     return 'COLLISION STOP - joint ' + coll.joint + ' ' + coll.reason + when + '. ' +
       (bits.length ? bits.join(', ') + '. ' : 'No load reading was captured. ') +
-      'Torque cut on all joints. Clear it, then re-enable torque.';
+      'Torque cut on all joints. ' + (
+        ar && ar.enabled && ar.remaining_s != null ? 'Auto-restart in ' + Math.ceil(ar.remaining_s) + ' s.'
+        : ar && ar.locked_out ? 'LOCKED OUT: ' + ar.max_collisions + ' collisions within ' + ar.window_s + ' s. Reset with Clear Collision here or the PLC reset button (' + (ar.reset_input || 'I0.2') + '), then re-enable torque.'
+        : ar && ar.enabled ? 'Auto-restarting...'
+        : 'Clear it, then re-enable torque.');
   }
 
   function updatePlcAutoBadge() {
@@ -2844,10 +2864,18 @@
     var plcData = plcAuto.latestPlcData;
     var plcConn = !!(plcData && plcData.plc_connected);
     var coll = plcAuto.backend && plcAuto.backend.collision;
+    var carCfg = plcAuto.backend && plcAuto.backend.collision_auto_restart;
+    if (carCfg) {
+      var carOn = el('collAutoEnabled'), carDelay = el('collAutoDelay'), carMax = el('collAutoMax'), carWin = el('collAutoWindow');
+      if (carOn && document.activeElement !== carOn) carOn.checked = !!carCfg.enabled;
+      if (carDelay && document.activeElement !== carDelay) carDelay.value = carCfg.delay_s;
+      if (carMax && document.activeElement !== carMax) carMax.value = carCfg.max_collisions;
+      if (carWin && document.activeElement !== carWin) carWin.value = carCfg.window_s;
+    }
     var hdrAlert = el('collisionAlert');
     if (hdrAlert) hdrAlert.style.display = coll ? 'flex' : 'none';
     if (coll) {
-      var cText = describeCollision(coll);
+      var cText = describeCollision(coll, plcAuto.backend && plcAuto.backend.collision_auto_restart);
       var hdrText = el('collisionAlertText');
       if (hdrText) hdrText.textContent = cText;
       badge.textContent = 'Collision stop';   // full text and the Clear button live in the tab header

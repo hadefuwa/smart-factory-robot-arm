@@ -922,6 +922,132 @@ def _collision_latch() -> Optional[Dict[str, Any]]:
     return c if isinstance(c, dict) else None
 
 
+# Collision auto-restart: after a collision stop the bridge latches and cuts torque on every joint.
+# With auto-restart on, the backend waits delay_s, clears the latch and turns torque back on by
+# itself (it does NOT resume the move that was running). If max_collisions collisions happen
+# within window_s it LOCKS OUT instead: the latch stays, torque stays off, and nothing restarts
+# until an operator resets it: the Clear Collision button on the page, or the blue reset button
+# on the PLC (%I0.2, rising edge). Config (Protection tab), all under robot_arm:
+#   collision_auto_restart_enabled (default true), collision_auto_restart_delay_s (3),
+#   collision_auto_restart_max (3), collision_auto_restart_window_s (20)
+COLLISION_AUTO_RESTART_DEFAULTS = {'enabled': True, 'delay_s': 3.0, 'max_collisions': 3, 'window_s': 20.0}
+COLLISION_AUTO_RESTART_LIMITS = {'delay_s': (1.0, 60.0), 'max_collisions': (1, 20), 'window_s': (5.0, 600.0)}
+COLLISION_RESET_PLC_INPUT = 'I0.2'    # 'Blue Reset Button [NO]' in plc_worker.py
+collision_auto_restart_state = {'collisions': [], 'locked_out': False, 'seen_at': None,
+                                'handled_at': None, 'remaining_s': None, 'plc_reset_prev': False}
+
+
+def _collision_auto_restart_cfg() -> Dict[str, Any]:
+    d = COLLISION_AUTO_RESTART_DEFAULTS
+    try:
+        ra = load_config().get('robot_arm') or {}
+        cfg = {
+            'enabled': bool(ra.get('collision_auto_restart_enabled', d['enabled'])),
+            'delay_s': float(ra.get('collision_auto_restart_delay_s', d['delay_s'])),
+            'max_collisions': int(ra.get('collision_auto_restart_max', d['max_collisions'])),
+            'window_s': float(ra.get('collision_auto_restart_window_s', d['window_s'])),
+        }
+    except (TypeError, ValueError):
+        cfg = dict(d)
+    for k, (lo, hi) in COLLISION_AUTO_RESTART_LIMITS.items():
+        cfg[k] = max(lo, min(hi, cfg[k]))
+    cfg['max_collisions'] = int(cfg['max_collisions'])
+    return cfg
+
+
+def _collision_reset_state() -> None:
+    """Operator reset: forget recent collisions and lift the lockout."""
+    st = collision_auto_restart_state
+    st['collisions'] = []
+    st['locked_out'] = False
+    st['remaining_s'] = None
+
+
+def _clear_collision_and_torque_on() -> bool:
+    """Clear the bridge's collision latch, then turn torque back on. True on success."""
+    with robot_arm_bridge_lock:
+        if not robot_arm_bridge_state.get('connected'):
+            return False
+        ws = robot_arm_bridge_state['ws']
+        ws.settimeout(10)
+        try:
+            resp = send_robot_arm_command({'command': 'clearCollision'})
+            if resp.get('type') == 'error' and 'takeControl' in str(resp.get('message', '')):
+                send_robot_arm_command({'command': 'takeControl', 'clientName': 'sf2-backend', 'force': True})
+                resp = send_robot_arm_command({'command': 'clearCollision'})
+            if resp.get('type') != 'success':
+                return False
+            torque = send_robot_arm_command({'command': 'setTorqueAll', 'enabled': True})
+            robot_arm_bridge_state['last_status'] = _get_bridge_status_with_xyz()
+            return torque.get('type') == 'success'
+        finally:
+            ws.settimeout(3)
+
+
+def _plc_reset_pressed() -> bool:
+    try:
+        snap = get_plc_io_snapshot() or {}
+        return bool((snap.get('inputs') or {}).get(COLLISION_RESET_PLC_INPUT, False))
+    except Exception:
+        return False
+
+
+def _collision_auto_restart_loop():
+    st = collision_auto_restart_state
+    while True:
+        time.sleep(0.25)
+        try:
+            c = _collision_latch()
+            # PLC reset button (rising edge): clear any collision, turn torque on, lift the lockout.
+            pressed = _plc_reset_pressed()
+            if pressed and not st['plc_reset_prev']:
+                was_latched = bool(c)
+                _collision_reset_state()
+                ok = _clear_collision_and_torque_on() if was_latched else True
+                log_event('safety', 'collision_reset_plc',
+                          'Collision reset from PLC {}{}'.format(COLLISION_RESET_PLC_INPUT, '' if ok else ' (clear failed)'),
+                          severity=SEVERITY_WARN, was_latched=was_latched)
+            st['plc_reset_prev'] = pressed
+            if pressed:
+                continue
+            if not c:
+                st['remaining_s'] = None
+                continue
+            cfg = _collision_auto_restart_cfg()
+            at = c.get('at')
+            if st['seen_at'] != at:            # a new collision: count it, lock out on the Nth in the window
+                st['seen_at'] = at
+                now = time.time()
+                st['collisions'] = [t for t in st['collisions'] if now - t <= cfg['window_s']] + [now]
+                if len(st['collisions']) >= cfg['max_collisions']:
+                    st['locked_out'] = True
+                    log_event('safety', 'collision_lockout',
+                              '{} collisions within {:.0f} s: auto-restart locked out until reset from the page or PLC {}'.format(
+                                  len(st['collisions']), cfg['window_s'], COLLISION_RESET_PLC_INPUT),
+                              severity=SEVERITY_ERROR, joint=c.get('joint'))
+            if not cfg['enabled'] or st['locked_out'] or st['handled_at'] == at:
+                st['remaining_s'] = None
+                continue
+            remaining = cfg['delay_s'] - (time.time() - (at or 0) / 1000.0)
+            if remaining > 0:
+                st['remaining_s'] = round(remaining, 1)
+                continue
+            st['remaining_s'] = None
+            st['handled_at'] = at              # one try per latch, whatever the outcome
+            ok = _clear_collision_and_torque_on()
+            log_event('safety', 'collision_auto_restart' if ok else 'collision_auto_restart_failed',
+                      'Collision auto-restart after {:.0f} s: latch cleared and torque back on'.format(cfg['delay_s']) if ok
+                      else 'Collision auto-restart failed; clear it manually',
+                      severity=SEVERITY_WARN, joint=c.get('joint'), collisions_in_window=len(st['collisions']))
+        except Exception as e:
+            logger.warning('Collision auto-restart loop error: %s', e)
+
+
+def start_collision_auto_restart():
+    threading.Thread(target=_collision_auto_restart_loop, daemon=True, name='collision-auto-restart').start()
+    logger.info('Collision auto-restart monitor started')
+
+
 def _plc_auto_status() -> Dict[str, Any]:
     """Snapshot of the PLC auto-move loop for the Robot Arm page badge:
     whether the config switch is on, why the loop is gated (if it is), and
@@ -938,8 +1064,12 @@ def _plc_auto_status() -> Dict[str, Any]:
         gate = 'collision'
     route = plc_auto_backend_state.get('route')
     lo, hi = _speed_limits()
+    ar = _collision_auto_restart_cfg()
+    ar['remaining_s'] = collision_auto_restart_state.get('remaining_s')
+    ar['locked_out'] = bool(collision_auto_restart_state.get('locked_out'))
+    ar['reset_input'] = COLLISION_RESET_PLC_INPUT
     out = {'enabled': enabled, 'gate': gate, 'station': None, 'step': None, 'steps': None,
-           'speed_min': lo, 'speed_max': hi, 'collision': collision}
+           'speed_min': lo, 'speed_max': hi, 'collision': collision, 'collision_auto_restart': ar}
     if route and not gate:
         out['station'] = route['key'][0]
         out['steps'] = len(route['waypoints'])
@@ -2416,6 +2546,7 @@ def init_clients():
         start_plc_auto_move_thread()
         start_plc_telemetry_writer()
         start_position_logger()
+        start_collision_auto_restart()
         # Create compatibility wrapper for gradual migration
         plc_client = PLCClientCompatWrapper(plc_worker)
         logger.info("✅ NEW PLC worker started (100ms cycle, cache-based reads)")
@@ -3600,10 +3731,41 @@ def robot_arm_speed_limit():
                     'hard_max': PLC_AUTO_MOVE_SPEED_HARD_MAX_MM_PER_SEC})
 
 
+@app.route('/api/robot-arm/collision-auto-restart', methods=['POST'])
+def robot_arm_collision_auto_restart():
+    """Set collision auto-restart. Body (any of): {enabled, delay_s, max_collisions, window_s}.
+    Saved on the Pi."""
+    data = request.get_json(silent=True) or {}
+    keys = {'enabled': 'collision_auto_restart_enabled', 'delay_s': 'collision_auto_restart_delay_s',
+            'max_collisions': 'collision_auto_restart_max', 'window_s': 'collision_auto_restart_window_s'}
+    updates = {}
+    if 'enabled' in data:
+        updates[keys['enabled']] = bool(data['enabled'])
+    for name in ('delay_s', 'max_collisions', 'window_s'):
+        if name in data:
+            try:
+                v = float(data[name])
+            except (TypeError, ValueError):
+                return jsonify({'success': False, 'error': '{} must be a number'.format(name)}), 400
+            lo, hi = COLLISION_AUTO_RESTART_LIMITS[name]
+            if not lo <= v <= hi:
+                return jsonify({'success': False, 'error': '{} must be between {:g} and {:g}'.format(name, lo, hi)}), 400
+            updates[keys[name]] = int(v) if name == 'max_collisions' else v
+    for k, v in updates.items():
+        _save_local_robot_arm_key(k, v)
+    cfg = _collision_auto_restart_cfg()
+    log_event('manual', 'collision_auto_restart_config',
+              'Collision auto-restart {}: after {:.0f} s, lock out at {} collisions in {:.0f} s'.format(
+                  'on' if cfg['enabled'] else 'off', cfg['delay_s'], cfg['max_collisions'], cfg['window_s']),
+              severity=SEVERITY_WARN, **cfg)
+    return jsonify({'success': True, 'collision_auto_restart': cfg})
+
+
 @app.route('/api/robot-arm/clear-collision', methods=['POST'])
 def robot_arm_clear_collision():
     """Clear the bridge's collision latch after an overload stop. Torque stays
     OFF; the operator re-enables it deliberately once the arm is clear."""
+    _collision_reset_state()     # an operator clear is the reset: forget recent collisions, lift any lockout
     with robot_arm_bridge_lock:
         if not robot_arm_bridge_state.get('connected'):
             return jsonify({'success': False, 'error': 'Robot arm bridge not connected'}), 503

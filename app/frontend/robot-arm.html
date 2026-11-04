@@ -1045,6 +1045,28 @@
 
         <div class="ra-panel" id="tab-protection">
           <div class="ra-section">
+            <div class="ra-section-title">Collision auto-restart</div>
+            <div style="font-size:0.85rem;color:var(--text-muted);max-width:760px;margin-bottom:0.6rem">
+              After a collision stop (torque cut on all joints) wait a few seconds, then clear the stop and turn torque back on automatically.
+              It does not resume the move that was running. If too many collisions happen in a short time it locks out instead: torque stays off
+              and nothing restarts until you press <strong>Clear Collision</strong> on this page or the blue reset button on the PLC (%I0.2).
+              Keep clear of the arm: it takes up the load again by itself.
+            </div>
+            <div style="display:flex;align-items:center;gap:0.8rem;flex-wrap:wrap">
+              <label class="ra-label" style="margin:0;display:flex;align-items:center;gap:0.4rem">
+                <input type="checkbox" id="collAutoEnabled" checked> Auto-restart after a collision
+              </label>
+              <label class="ra-label" style="margin:0" for="collAutoDelay">after (seconds)</label>
+              <input class="ra-input" id="collAutoDelay" type="number" min="1" max="60" step="1" value="3" style="width:72px">
+              <label class="ra-label" style="margin:0" for="collAutoMax">lock out at</label>
+              <input class="ra-input" id="collAutoMax" type="number" min="1" max="20" step="1" value="3" style="width:64px">
+              <label class="ra-label" style="margin:0" for="collAutoWindow">collisions within (seconds)</label>
+              <input class="ra-input" id="collAutoWindow" type="number" min="5" max="600" step="1" value="20" style="width:72px">
+              <span id="collAutoMsg" style="font-size:0.8rem"></span>
+            </div>
+          </div>
+
+          <div class="ra-section">
             <div class="ra-section-title">Servo overload protection (per joint)</div>
             <div style="font-size:0.85rem;color:var(--text-muted);max-width:760px;margin-bottom:0.75rem">
               <strong>Overload torque (0x24)</strong>: load % that counts as an overload. If the load stays above it for the
