@@ -2956,11 +2956,22 @@ def _default_tool_orientation() -> Optional[Dict[str, float]]:
 
 
 def _tool_down_enabled() -> bool:
-    """Config robot_arm.tool_down (Positions tab 'Tool down' tick): routes keep the tool vertical."""
+    """Config robot_arm.tool_down (Positions tab 'Tool down' tick, default ON): routes keep the
+    tool as close to vertical as possible, up to tool_down_max_tilt_deg."""
     try:
-        return bool((load_config().get('robot_arm') or {}).get('tool_down', False))
+        return bool((load_config().get('robot_arm') or {}).get('tool_down', True))
     except (TypeError, ValueError):
-        return False
+        return True
+
+
+def _tool_down_max_tilt() -> float:
+    """Largest tool tilt from vertical (degrees) a route may use when exactly vertical is out of
+    reach at a point. Config robot_arm.tool_down_max_tilt_deg, default 30, limited to 0-60."""
+    try:
+        v = float((load_config().get('robot_arm') or {}).get('tool_down_max_tilt_deg', 30.0))
+    except (TypeError, ValueError):
+        v = 30.0
+    return max(0.0, min(60.0, v))
 
 
 def ensure_robot_arm_bridge_connected():
@@ -3371,9 +3382,10 @@ def _tooldown_path(start_xyz, end_xyz, seed: List[float]) -> List[List[float]]:
     for k in range(1, n + 1):
         f = k / n
         p = tuple(start_xyz[i] + (end_xyz[i] - start_xyz[i]) * f for i in range(3))
-        sols = tooldown_ik.solve(p[0], p[1], p[2], seed=prev)
+        sols = tooldown_ik.solve(p[0], p[1], p[2], seed=prev, max_tilt=_tool_down_max_tilt())
         if not sols:
-            raise RuntimeError('({:.0f}, {:.0f}, {:.0f}) is outside the zone where the tool can point straight down'.format(*p))
+            raise RuntimeError('({:.0f}, {:.0f}, {:.0f}) cannot be reached with the tool within {:.0f} deg of vertical '
+                               '(raise Max tilt on the Positions tab or turn Tool down off)'.format(p[0], p[1], p[2], _tool_down_max_tilt()))
         out.append(sols[0])
         prev = sols[0]
     return out
@@ -3423,11 +3435,11 @@ def _manual_route_worker(name: str, speed: float):
                 if is_last and name == 'home':
                     keep.append(w)          # Home is the all-zero joint pose, always tool-down
                     continue
-                if tooldown_ik.reachable(w[0], w[1], w[2]):
+                if tooldown_ik.reachable(w[0], w[1], w[2], max_tilt=_tool_down_max_tilt()):
                     keep.append(w)
                 elif is_last:
-                    raise RuntimeError('{} at ({:.0f}, {:.0f}, {:.0f}) is outside the tool-down zone; '
-                                       're-teach it inside the zone or turn Tool down off'.format(name, w[0], w[1], w[2]))
+                    raise RuntimeError('{} at ({:.0f}, {:.0f}, {:.0f}) cannot be reached with the tool within {:.0f} deg of vertical; '
+                                       're-teach it, raise Max tilt or turn Tool down off'.format(name, w[0], w[1], w[2], _tool_down_max_tilt()))
                 else:
                     logger.warning('Dropping waypoint (%.0f, %.0f, %.0f): outside the tool-down zone', *w)
             wps = keep
@@ -3553,19 +3565,28 @@ def robot_arm_taught_positions():
                     'route_via_home': _route_via_home(),
                     'arrival_tolerance_mm': _arrival_tolerance_mm(),
                     'tool_down': _tool_down_enabled(),
-                    'tool_down_zone': {n: tooldown_ik.reachable(*_xyz_tuple(_taught_point(n))) for n in _TAUGHT_ORDER},
+                    'tool_down_max_tilt': _tool_down_max_tilt(),
+                    'tool_down_tilt': {n: tooldown_ik.tilt_needed(*_xyz_tuple(_taught_point(n)), max_tilt=90) for n in _TAUGHT_ORDER},
                     'route': dict(manual_route_state)})
 
 
 @app.route('/api/robot-arm/tool-down', methods=['POST'])
 def robot_arm_tool_down():
-    """Turn 'keep the tool pointing straight down' on or off for routed moves. Body: {enabled}."""
+    """Tool-down for routed moves. Body (any of): {enabled, max_tilt_deg}."""
     data = request.get_json(silent=True) or {}
-    enabled = bool(data.get('enabled', False))
-    _save_local_robot_arm_key('tool_down', enabled)
-    log_event('manual', 'tool_down', 'Tool down {}'.format('on' if enabled else 'off'),
-              severity=SEVERITY_INFO, enabled=enabled)
-    return jsonify({'success': True, 'tool_down': enabled})
+    if 'enabled' in data:
+        _save_local_robot_arm_key('tool_down', bool(data['enabled']))
+    if 'max_tilt_deg' in data:
+        try:
+            tilt = float(data['max_tilt_deg'])
+        except (TypeError, ValueError):
+            return jsonify({'success': False, 'error': 'max_tilt_deg must be a number'}), 400
+        if not 0 <= tilt <= 60:
+            return jsonify({'success': False, 'error': 'max_tilt_deg must be between 0 and 60'}), 400
+        _save_local_robot_arm_key('tool_down_max_tilt_deg', tilt)
+    log_event('manual', 'tool_down', 'Tool down {} (max tilt {:.0f} deg)'.format('on' if _tool_down_enabled() else 'off', _tool_down_max_tilt()),
+              severity=SEVERITY_INFO, enabled=_tool_down_enabled(), max_tilt=_tool_down_max_tilt())
+    return jsonify({'success': True, 'tool_down': _tool_down_enabled(), 'tool_down_max_tilt': _tool_down_max_tilt()})
 
 
 @app.route('/api/robot-arm/arrival-tolerance', methods=['POST'])

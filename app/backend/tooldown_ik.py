@@ -66,12 +66,14 @@ def forward_planar(j2_deg: float, j3_deg: float) -> Tuple[float, float]:
     return (a[0] + b[0] + TOOL_OFFSET[0], SHOULDER_Z + a[1] + b[1] + TOOL_OFFSET[1])
 
 
-def _solve_planar(radius: float, z: float) -> List[Tuple[float, float, float]]:
-    """All (J2, J3, J5) in degrees that put the tip at (radius, z) with the tool vertical,
+def _solve_planar(radius: float, z: float, phi_deg: float = 0.0) -> List[Tuple[float, float, float]]:
+    """All (J2, J3, J5) in degrees that put the tip at (radius, z) with the tool pitched phi_deg
+    from vertical (phi = J2 + J3 + J5; 0 = straight down, positive leans the tool back),
     ignoring joint limits (the caller filters)."""
-    # Wrist point (J5 origin) relative to the shoulder
-    qx = radius - TOOL_OFFSET[0]
-    qz = z - TOOL_OFFSET[1] - SHOULDER_Z
+    # Wrist point (J5 origin) relative to the shoulder: the tool offset turns with the tool pitch
+    tx, tz = _rot(TOOL_OFFSET, math.radians(phi_deg))
+    qx = radius - tx
+    qz = z - tz - SHOULDER_Z
     d2 = qx * qx + qz * qz
     # |A + R(j3) B|^2 = d2  ->  Bx sin j3 + Bz cos j3 = k
     k = (d2 - _A_LEN ** 2 - _B_LEN ** 2) / (2.0 * _AZ)
@@ -86,14 +88,36 @@ def _solve_planar(radius: float, z: float) -> List[Tuple[float, float, float]]:
         vx, vz = _AX + rb[0], _AZ + rb[1]
         j2 = math.atan2(qz, qx) - math.atan2(vz, vx)
         j2d, j3d = _wrap_deg(math.degrees(j2)), _wrap_deg(math.degrees(j3))
-        out.append((j2d, j3d, -(j2d + j3d)))
+        out.append((j2d, j3d, _wrap_deg(phi_deg - (j2d + j3d))))
     return out
 
 
-def solve(x: float, y: float, z: float, seed: Optional[Sequence[float]] = None) -> List[List[float]]:
-    """Joint angles [J1..J6] (J4 = 0, J6 = seed's J6 or 0) for a vertical tool at (x, y, z) mm,
-    every solution inside the joint limits, closest to `seed` first. Empty list = out of the
-    tool-down zone."""
+def solve(x: float, y: float, z: float, seed: Optional[Sequence[float]] = None,
+          max_tilt: float = 0.0) -> List[List[float]]:
+    """Joint angles [J1..J6] (J4 = 0, J6 = seed's J6 or 0) for the tool at (x, y, z) mm held as
+    close to vertical as possible: exactly vertical if that is reachable, otherwise the smallest
+    tilt (whole degrees, up to max_tilt) that is. Solutions inside the joint limits only, the
+    closest to `seed` first. Empty list = no pose within max_tilt of vertical."""
+    levels = [0.0]
+    for t in range(1, int(max_tilt) + 1):
+        levels += [float(t), float(-t)]
+    for phi in levels:
+        sols = _solve_at_tilt(x, y, z, seed, phi)
+        if sols:
+            return sols
+    return []
+
+
+def tilt_needed(x: float, y: float, z: float, max_tilt: float = 90.0) -> Optional[float]:
+    """Smallest tool tilt (degrees from vertical) that reaches (x, y, z), or None if none <= max_tilt."""
+    for t in range(0, int(max_tilt) + 1):
+        for phi in ((0.0,) if t == 0 else (float(t), float(-t))):
+            if _solve_at_tilt(x, y, z, None, phi):
+                return float(t)
+    return None
+
+
+def _solve_at_tilt(x: float, y: float, z: float, seed: Optional[Sequence[float]], phi: float) -> List[List[float]]:
     j1 = -math.degrees(math.atan2(y, x)) if (x or y) else (seed[0] if seed else 0.0)
     lo1, hi1 = LIMITS[1]
     if not lo1 <= j1 <= hi1:
@@ -101,7 +125,7 @@ def solve(x: float, y: float, z: float, seed: Optional[Sequence[float]] = None) 
     radius = math.hypot(x, y)
     j6 = float(seed[5]) if seed and len(seed) > 5 else 0.0
     sols = []
-    for j2, j3, j5 in _solve_planar(radius, z):
+    for j2, j3, j5 in _solve_planar(radius, z, phi):
         if (LIMITS[2][0] <= j2 <= LIMITS[2][1] and LIMITS[3][0] <= j3 <= LIMITS[3][1]
                 and LIMITS[5][0] <= j5 <= LIMITS[5][1]):
             sols.append([j1, j2, j3, 0.0, j5, j6])
@@ -110,5 +134,5 @@ def solve(x: float, y: float, z: float, seed: Optional[Sequence[float]] = None) 
     return sols
 
 
-def reachable(x: float, y: float, z: float) -> bool:
-    return bool(solve(x, y, z))
+def reachable(x: float, y: float, z: float, max_tilt: float = 0.0) -> bool:
+    return bool(solve(x, y, z, max_tilt=max_tilt))
