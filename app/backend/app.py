@@ -3329,7 +3329,9 @@ TOOLDOWN_STEP_TOL_DEG = 4.0        # an intermediate waypoint counts as reached 
 TOOLDOWN_FINAL_TOL_DEG = 2.5
 TOOLDOWN_MIN_STEP_S = 0.25
 TOOLDOWN_SPEED_MIN_STEPS = 30
-TOOLDOWN_SPEED_MAX_STEPS = 1200    # about 105 deg/s; Ben's guide suggests staying near 120 deg/s
+TOOLDOWN_SPEED_MAX_STEPS = 400     # about 35 deg/s per joint, hard cap
+TOOLDOWN_MAX_JOINT_DEG_S = 30.0    # no joint is asked to move faster than this, whatever the tip speed:
+                                   # a big reorientation (e.g. from a slumped pose) must not be done at tip speed
 
 
 def _drive_joints(st: dict, targets: Dict[int, float], steps_per_sec: Dict[int, float],
@@ -3404,8 +3406,9 @@ def _tooldown_move_leg(st: dict, wp, speed: float, label: str) -> None:
     for k, ang in enumerate(path):
         last = k == len(path) - 1
         p_xyz = tuple(cur[i] + (wp[i] - cur[i]) * (k + 1) / len(path) for i in range(3))
-        dur = max(TOOLDOWN_MIN_STEP_S, _dist3(prev_xyz, p_xyz) / eff)
         targets = {1: ang[0], 2: ang[1], 3: ang[2], 4: ang[3], 5: ang[4]}
+        max_travel = max(abs(t - float(prev_ang[j - 1])) for j, t in targets.items())
+        dur = max(TOOLDOWN_MIN_STEP_S, _dist3(prev_xyz, p_xyz) / eff, max_travel / TOOLDOWN_MAX_JOINT_DEG_S)
         sps = {}
         for j, t in targets.items():
             travel = abs(t - float(prev_ang[j - 1]))
@@ -3425,6 +3428,10 @@ def _manual_route_worker(name: str, speed: float):
             raise RuntimeError('Arm position unknown')
         target = _xyz_tuple(_taught_point(name))
         wps = _plan_route(current, _TAUGHT_STATION.get(name, 'other'), target)
+        if name == 'home' and len(wps) > 1:
+            # Home is a joint move to all zeros, so the lift is only clearance from where the arm is:
+            # rise 60 mm, not all the way up to the nearest station's approach height.
+            wps[0] = (wps[0][0], wps[0][1], min(wps[0][2], current[2] + LIFT_MIN_RISE_MM))
         tool_down = _tool_down_enabled()
         if tool_down:
             # Check the whole route is inside the tool-down zone BEFORE anything moves. A lift or
@@ -3458,7 +3465,15 @@ def _manual_route_worker(name: str, speed: float):
                 break
             st['message'] = 'Moving to waypoint {}/{} ({:.0f}, {:.0f}, {:.0f})'.format(i + 1, len(wps), *wp)
             if tool_down:
-                _tooldown_move_leg(st, wp, speed, 'Waypoint {}/{}'.format(i + 1, len(wps)))
+                try:
+                    _tooldown_move_leg(st, wp, speed, 'Waypoint {}/{}'.format(i + 1, len(wps)))
+                except RuntimeError as leg_err:
+                    # Going Home, the lift is only clearance: if the tool-down lift can't be done
+                    # (for example from a slumped, tilted pose) carry on to the joint-space Home.
+                    if name == 'home' and i < len(wps) - 1 and not str(leg_err).startswith(('Collision', 'Stopped')):
+                        logger.warning('Tool-down lift skipped on the way Home: %s', leg_err)
+                        continue
+                    raise
                 continue
             with robot_arm_bridge_lock:
                 ws = robot_arm_bridge_state.get('ws')
