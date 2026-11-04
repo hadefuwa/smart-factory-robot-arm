@@ -48,3 +48,5 @@ backend sends it on connect.
 ## Collision detail (2026-11-04)
 
 The collision latch now carries `detail` ({lastLoad, lastLoadAgeMs, peakLoad3s, angleDegrees, voltage, temperature}) from a 3 s per-joint load history kept in `servoWorker.js` (`recordLoad`, `collisionDetail`), passed through `server.js` in `status.collision` and the `collisionStop` alert. The load is the last polled reading before the trip; the trip itself can fall between two polls, so it can be lower than the servo's overload threshold.
+
+Ben's `bb4035c` (2026-11-04 17:18, exact closed-form tool-straight-down IK in `kinematicsService.js`, J5 limit -60 deg in the guide) was taken unchanged; `kinematicsService.js` is again identical to his.
