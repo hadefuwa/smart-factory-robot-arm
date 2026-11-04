@@ -50,3 +50,8 @@ backend sends it on connect.
 The collision latch now carries `detail` ({lastLoad, lastLoadAgeMs, peakLoad3s, angleDegrees, voltage, temperature}) from a 3 s per-joint load history kept in `servoWorker.js` (`recordLoad`, `collisionDetail`), passed through `server.js` in `status.collision` and the `collisionStop` alert. The load is the last polled reading before the trip; the trip itself can fall between two polls, so it can be lower than the servo's overload threshold.
 
 Ben's `bb4035c` (2026-11-04 17:18, exact closed-form tool-straight-down IK in `kinematicsService.js`, J5 limit -60 deg in the guide) was taken unchanged; `kinematicsService.js` is again identical to his.
+
+## Servo EEPROM changes made on this arm (not code)
+
+- 2026-11-04: J5 minimum angle limit (register 0x09) set from -5 deg to -60 deg (raw 1365) to match Ben's URDF (`2d7fdb1`). The servo's own limit had stayed at -5 deg, so J5 stopped there and every move needing more wrist travel timed out short. After the fix all seven taught positions were reached within 1 to 10 mm.
+- 2026-11-04: overload torque (0x24) 80% on J2, J3, J5 (J1 and J4 also read 80, J6 40); protective torque 10%; protection time raw 50.
