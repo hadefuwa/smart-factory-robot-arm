@@ -2126,6 +2126,25 @@
         card.innerHTML = '<div class="pos-card-header" style="display:flex;align-items:center"><span class="pos-card-title">' + TAUGHT_LABELS[name] + '</span>' + inCycle + '</div>' + body;
         grid.appendChild(card);
       });
+      var tolBox = el('taughtTol');
+      if (tolBox) {
+        if (d.arrival_tolerance_mm != null && document.activeElement !== tolBox) tolBox.value = d.arrival_tolerance_mm;
+        if (!tolBox.getAttribute('data-bound')) {
+          tolBox.setAttribute('data-bound', '1');
+          tolBox.addEventListener('change', async function () {
+            var want = Number(tolBox.value);
+            if (!(want >= 1 && want <= 50)) { taughtMsg('Tolerance must be 1 to 50 mm', true); return; }
+            try {
+              var r = await apiRequest('/api/robot-arm/arrival-tolerance', {
+                method: 'POST', headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ mm: want })
+              });
+              tolBox.value = r.arrival_tolerance_mm;
+              taughtMsg('Arrival tolerance set to ' + r.arrival_tolerance_mm + ' mm', false);
+            } catch (e) { taughtMsg('Tolerance not changed: ' + e.message, true); }
+          });
+        }
+      }
       var viaHome = el('taughtViaHome');
       if (viaHome) {
         viaHome.checked = d.route_via_home !== false;
@@ -3008,13 +3027,18 @@
         msg('Read OK.');
       } catch (e) { msg('Read failed: ' + e.message, true); }
     }
-    async function writeReg(j, address, value, pw) {
-      var b = bridge(await cmd({ command: 'writeServoEepromRaw', joint: j, address: address, rawValue: value, password: pw }, 8));
+    async function writeReg(j, address, value) {
+      // Backend adds the control password itself (only for these two registers).
+      var r = await apiRequest('/api/robot-arm/protection-write', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ joint: j, address: address, rawValue: value })
+      });
+      var b = bridge(r);
+      if (r && r.success === false) throw new Error(r.error || 'write failed');
       if (b.type === 'error') throw new Error(b.message || 'write failed');
     }
     async function applyJoints(list) {
-      var pw = el('protPassword').value;
-      if (!pw) { msg('Enter the control password first.', true); return; }
       var plan = [], warn = [];
       for (var k = 0; k < list.length; k++) {
         var j = list[k];
@@ -3034,8 +3058,8 @@
         for (var i = 0; i < plan.length; i++) {
           var p = plan[i];
           // Raise the protective torque first when raising, lower the threshold last, so the pair is never briefly worse than either end state.
-          await writeReg(p.j, PROT_ADDR_PROTECTIVE, p.prot, pw);
-          await writeReg(p.j, PROT_ADDR_OVERLOAD, p.over, pw);
+          await writeReg(p.j, PROT_ADDR_PROTECTIVE, p.prot);
+          await writeReg(p.j, PROT_ADDR_OVERLOAD, p.over);
           await readJoint(p.j);
         }
         msg('Applied to ' + plan.map(function (p) { return 'J' + p.j; }).join(', ') + '.');

@@ -566,8 +566,18 @@ def _current_arm_xyz(cache: Dict[str, Any]):
         return None
 
 
+def _arrival_tolerance_mm() -> float:
+    """How close (mm) the tool tip must get to a waypoint to count as arrived: config
+    robot_arm.arrival_tolerance_mm (Positions tab 'Tolerance' box), default 15, limited to 1-50."""
+    try:
+        v = float((load_config().get('robot_arm') or {}).get('arrival_tolerance_mm', 15))
+    except (TypeError, ValueError):
+        v = 15.0
+    return max(1.0, min(50.0, v))
+
+
 def _target_position_reached(cache: Dict[str, Any], x: Any, y: Any, z: Any,
-                             tolerance_mm: int = PLC_AUTO_TARGET_TOLERANCE_MM) -> bool:
+                             tolerance_mm: Optional[float] = None) -> bool:
     """Return True when the arm's current XYZ is within tolerance_mm
     (Euclidean) of the requested target. Used in two places:
       1. To declare a successful arrival when a "moving" response completes.
@@ -575,6 +585,8 @@ def _target_position_reached(cache: Dict[str, Any], x: Any, y: Any, z: Any,
          prototype — without that the PLC would retry indefinitely whenever
          J2 stalls a few mm short of the IK target.
     """
+    if tolerance_mm is None:
+        tolerance_mm = _arrival_tolerance_mm()
     current = _current_arm_xyz(cache)
     if current is None:
         return False
@@ -613,7 +625,7 @@ def _classify_station(cache: Dict[str, Any], tx: float, ty: float) -> str:
     if len(asserted) == 1:
         return asserted[0]
     best, best_d = 'other', None
-    candidates = [('home', _taught_point('home'), PLC_AUTO_HOME_WAYPOINT_TOLERANCE_MM)]
+    candidates = [('home', _taught_point('home'), _arrival_tolerance_mm())]
     for st, (_above, low, radius) in _ROUTE_STATIONS.items():
         candidates.append((st, _taught_point(low), radius))
     for st, p, radius in candidates:
@@ -673,8 +685,8 @@ def _plan_route(current, station: str, final):
 
     # The home hop is skipped when the arm is already at home, or already at
     # this target's own 'above' point (e.g. moving to the next pallet slot).
-    at_home = _dist3(pos, home) <= PLC_AUTO_HOME_WAYPOINT_TOLERANCE_MM
-    at_above = above is not None and _dist3(pos, above) <= PLC_AUTO_TARGET_TOLERANCE_MM
+    at_home = _dist3(pos, home) <= _arrival_tolerance_mm()
+    at_above = above is not None and _dist3(pos, above) <= _arrival_tolerance_mm()
     if station != 'home' and not at_home and not at_above and _route_via_home():
         wps.append(home)
     if above is not None:
@@ -709,7 +721,7 @@ def _next_route_waypoint(cache: Dict[str, Any], x: Any, y: Any, z: Any):
         return _xyz_tuple(_taught_point('home'))
 
     done = route is not None and route['idx'] >= len(route['waypoints'])
-    if route is None or route['key'] != key or (done and _dist3(current, route['waypoints'][-1]) > PLC_AUTO_TARGET_TOLERANCE_MM):
+    if route is None or route['key'] != key or (done and _dist3(current, route['waypoints'][-1]) > _arrival_tolerance_mm()):
         wps = _plan_route(current, station, final)
         route = {'key': key, 'waypoints': wps, 'idx': 0}
         plc_auto_backend_state['route'] = route
@@ -720,11 +732,11 @@ def _next_route_waypoint(cache: Dict[str, Any], x: Any, y: Any, z: Any):
     wps = route['waypoints']
     while route['idx'] < len(wps) - 1:
         wp = wps[route['idx']]
-        tol = PLC_AUTO_HOME_WAYPOINT_TOLERANCE_MM if wp == _xyz_tuple(_taught_point('home')) else PLC_AUTO_TARGET_TOLERANCE_MM
+        tol = _arrival_tolerance_mm() if wp == _xyz_tuple(_taught_point('home')) else _arrival_tolerance_mm()
         if _dist3(current, wp) > tol:
             break
         route['idx'] += 1
-    if route['idx'] >= len(wps) - 1 and _dist3(current, wps[-1]) <= PLC_AUTO_TARGET_TOLERANCE_MM:
+    if route['idx'] >= len(wps) - 1 and _dist3(current, wps[-1]) <= _arrival_tolerance_mm():
         route['idx'] = len(wps)
     return wps[min(route['idx'], len(wps) - 1)]
 
@@ -1095,7 +1107,7 @@ def plc_auto_backend_tick():
                           arm_x=_ax, arm_y=_ay, arm_z=_az,
                           cache_x=_cx, cache_y=_cy, cache_z=_cz,
                           distance_mm=round(_dist, 2),
-                          tolerance_mm=PLC_AUTO_TARGET_TOLERANCE_MM,
+                          tolerance_mm=_arrival_tolerance_mm(),
                           elapsed_sec=round(time.time() - set_at, 2),
                           marked_invalid_target=True)
                 plc_auto_backend_state['active_target_key'] = None
@@ -1150,7 +1162,7 @@ def plc_auto_backend_tick():
                         if stalled_within_tolerance:
                             logger.info(
                                 'PLC auto-move backend: %s within %dmm of target — treating as reached',
-                                resp_type, PLC_AUTO_TARGET_TOLERANCE_MM
+                                resp_type, _arrival_tolerance_mm()
                             )
                     else:
                         plc_auto_backend_state['active_target_key'] = None
@@ -3159,7 +3171,7 @@ def _manual_route_worker(name: str, speed: float):
                     ws.settimeout(3)
             if resp.get('type') not in ('success', 'moving', 'ikResult', 'linearPathStarted'):
                 raise RuntimeError('Move refused: {}'.format(resp.get('message') or resp.get('type')))
-            tol = PLC_AUTO_HOME_WAYPOINT_TOLERANCE_MM if wp == home else PLC_AUTO_TARGET_TOLERANCE_MM
+            tol = _arrival_tolerance_mm() if wp == home else _arrival_tolerance_mm()
             eff_speed = _clamp_speed(speed)
             deadline = time.time() + max(20.0, _dist3(current, wp) / eff_speed * 2 + 10)
             while True:
@@ -3243,7 +3255,24 @@ def robot_arm_taught_positions():
                     'positions': {n: _taught_point(n) for n in _TAUGHT_ORDER},
                     'cycle_disabled': _cycle_disabled(),
                     'route_via_home': _route_via_home(),
+                    'arrival_tolerance_mm': _arrival_tolerance_mm(),
                     'route': dict(manual_route_state)})
+
+
+@app.route('/api/robot-arm/arrival-tolerance', methods=['POST'])
+def robot_arm_arrival_tolerance():
+    """Set how close (mm) the tip must get to a waypoint to count as arrived. Body: {mm}, 1-50."""
+    data = request.get_json(silent=True) or {}
+    try:
+        mm = float(data.get('mm'))
+    except (TypeError, ValueError):
+        return jsonify({'success': False, 'error': 'mm must be a number'}), 400
+    if not 1 <= mm <= 50:
+        return jsonify({'success': False, 'error': 'mm must be between 1 and 50'}), 400
+    _save_local_robot_arm_key('arrival_tolerance_mm', mm)
+    log_event('manual', 'arrival_tolerance', 'Arrival tolerance set to {} mm'.format(mm),
+              severity=SEVERITY_INFO, mm=mm)
+    return jsonify({'success': True, 'arrival_tolerance_mm': _arrival_tolerance_mm()})
 
 
 @app.route('/api/robot-arm/route-via-home', methods=['POST'])
