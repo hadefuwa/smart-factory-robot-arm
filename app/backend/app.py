@@ -604,6 +604,11 @@ def _classify_station(cache: Dict[str, Any], tx: float, ty: float) -> str:
     return best
 
 
+# A lift of only a few mm is below what the servos (P=32, no integral term) can act on against
+# gravity, so the arm never moves and the route times out. Always lift at least this far.
+LIFT_MIN_RISE_MM = 60.0
+
+
 def _lift_waypoint(current):
     """If the arm is low at a station (inside its XY radius and below its
     'above' height), return the point straight up at that station's 'above'
@@ -613,7 +618,7 @@ def _lift_waypoint(current):
         a, p = _taught_point(above), _taught_point(low)
         d = math.hypot(current[0] - p['x'], current[1] - p['y'])
         if d <= radius and current[2] < a['z'] - 5 and (best_d is None or d < best_d):
-            best, best_d = (current[0], current[1], a['z']), d
+            best, best_d = (current[0], current[1], max(a['z'], current[2] + LIFT_MIN_RISE_MM)), d
     return best
 
 
