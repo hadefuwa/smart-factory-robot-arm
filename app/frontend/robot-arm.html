@@ -1064,6 +1064,15 @@
             <div style="font-size:0.8rem;color:var(--text-muted)">Saved in this browser. If Open closes the jaws, press Swap. Keep the range inside what the jaws can travel.</div>
             <div id="gripMsg" style="font-size:0.85rem;margin-top:0.5rem"></div>
           </div>
+          <div class="ra-section">
+            <div class="ra-section-title">Live servo current</div>
+            <div class="ctrl-row" style="align-items:center">
+              <label style="display:flex;align-items:center;gap:0.3rem"><input type="checkbox" id="gripLiveOn" checked> Live</label>
+              <span id="gripLiveNow" style="font-size:0.85rem;color:var(--text-muted)"></span>
+            </div>
+            <canvas id="gripLiveCanvas" style="width:100%;max-width:760px;height:170px;display:block;margin-top:0.4rem"></canvas>
+            <div style="font-size:0.8rem;color:var(--text-muted);margin-top:0.3rem">Last 30 s of the gripper servo's current (raw counts, 2000 = full scale), read about 3 times a second while this tab is open. Idle is about 95. Repeated spikes to full scale mean the servo is stalling or hunting: press Servo Off and check the Open and Closed angles.</div>
+          </div>
         </div>
 
         <div class="ra-panel" id="tab-protection">

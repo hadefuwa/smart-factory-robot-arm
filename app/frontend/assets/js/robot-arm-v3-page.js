@@ -3098,6 +3098,63 @@
       return true;
     };
 
+    // Live current graph: polls only while the Gripper tab is showing and the Live box is ticked.
+    (function () {
+      var canvas = el('gripLiveCanvas'), box = el('gripLiveOn'), nowEl = el('gripLiveNow');
+      if (!canvas || !box) return;
+      var WINDOW_S = 30, YMAX = 2000, samples = [], angle = null, tick = 0, busy = false;
+      function css(n, fb) { var v = getComputedStyle(document.documentElement).getPropertyValue(n).trim(); return v || fb; }
+      function draw() {
+        var dpr = window.devicePixelRatio || 1, w = canvas.clientWidth, h = canvas.clientHeight;
+        if (!w || !h) return;
+        if (canvas.width !== Math.round(w * dpr)) { canvas.width = Math.round(w * dpr); canvas.height = Math.round(h * dpr); }
+        var c = canvas.getContext('2d'); c.setTransform(dpr, 0, 0, dpr, 0, 0); c.clearRect(0, 0, w, h);
+        var L = 40, R = 8, T = 8, B = 20, muted = css('--text-muted', '#8899a6'), grid = 'rgba(128,140,150,0.25)';
+        var X = function (age) { return L + (1 - age / WINDOW_S) * (w - L - R); };
+        var Y = function (v) { return T + (1 - Math.min(v, YMAX) / YMAX) * (h - T - B); };
+        c.font = '11px monospace'; c.textAlign = 'right'; c.fillStyle = muted; c.lineWidth = 1;
+        [0, 500, 1000, 1500, 2000].forEach(function (g) {
+          c.strokeStyle = grid; c.beginPath(); c.moveTo(L, Y(g) + 0.5); c.lineTo(w - R, Y(g) + 0.5); c.stroke();
+          c.fillText(String(g), L - 5, Y(g) + 4);
+        });
+        c.textAlign = 'center';
+        [0, 10, 20, 30].forEach(function (a) { c.fillText(a === 0 ? 'now' : '-' + a + ' s', X(a), h - 5); });
+        c.strokeStyle = css('--status-success', '#3fb27f'); c.setLineDash([4, 3]); c.beginPath(); c.moveTo(L, Y(95) + 0.5); c.lineTo(w - R, Y(95) + 0.5); c.stroke(); c.setLineDash([]);
+        var now = Date.now() / 1000, pts = samples.filter(function (p) { return now - p.t <= WINDOW_S; });
+        if (!pts.length) return;
+        c.strokeStyle = css('--accent-start', '#4f8cff'); c.lineWidth = 2; c.lineJoin = 'round'; c.beginPath();
+        pts.forEach(function (p, i) { var x = X(now - p.t), y = Y(p.v); if (i) c.lineTo(x, y); else c.moveTo(x, y); });
+        c.stroke();
+        c.fillStyle = css('--status-danger', '#e5534b');
+        pts.forEach(function (p) { if (p.v > 500) { c.beginPath(); c.arc(X(now - p.t), Y(p.v), 3, 0, 6.283); c.fill(); } });
+      }
+      function active() { var p = el('tab-gripper'); return p && p.classList.contains('active') && !document.hidden && box.checked; }
+      async function poll() {
+        if (busy) return;
+        busy = true;
+        try {
+          var r = await cmd({ command: 'toolReadCurrents' });
+          var b = (r && r.bridge_response) || r || {};
+          if (b.type === 'error') throw new Error(b.message || 'read failed');
+          var v = Number(b.servoCurrentRaw);
+          if (isFinite(v)) samples.push({ t: Date.now() / 1000, v: v });
+          if (tick++ % 3 === 0) {
+            var st = await cmd({ command: 'toolGetServoState' });
+            var sb = (st && st.bridge_response) || st || {};
+            angle = sb.type === 'toolServoState' ? sb : null;
+          }
+          var cutoff = Date.now() / 1000 - WINDOW_S - 2;
+          while (samples.length && samples[0].t < cutoff) samples.shift();
+          nowEl.textContent = 'Current ' + (isFinite(v) ? v : '?') + (angle ? '   Angle ' + angle.currentAngle + '\u00b0   Servo ' + (angle.enabled ? 'on' : 'off') : '');
+        } catch (e) {
+          nowEl.textContent = 'Live read failed: ' + e.message;
+        } finally { busy = false; draw(); }
+      }
+      setInterval(function () { if (active()) poll(); }, 330);
+      window.addEventListener('resize', draw);
+      box.addEventListener('change', function () { if (!box.checked) nowEl.textContent = 'Paused'; });
+    })();
+
     el('gripLoopStopBtn').addEventListener('click', function () { gripLoopRunning = false; });
     el('gripLoopStartBtn').addEventListener('click', async function () {
       var n = Math.max(1, Math.min(1000, parseInt(el('gripLoopCount').value, 10) || 1));
