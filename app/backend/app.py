@@ -1131,6 +1131,24 @@ def _manual_override_active() -> bool:
     return _manual_override_remaining_seconds() > 0
 
 
+def _estop_cancels_manual_control(cache) -> None:
+    """E-stop (PLC system_safety_ok FALSE) must win over the page: end Manual Override, stop any
+    Positions route / Cycle All that is running, and cut torque. Previously the override check
+    returned before the safety check, so with Manual Override on the E-stop did nothing."""
+    if not cache or not cache.get('connected', False) or bool(cache.get('system_safety_ok', False)):
+        return
+    if _manual_override_active():
+        plc_manual_override_state['until'] = 0.0
+        plc_manual_override_state['source'] = None
+        _save_manual_override_state()
+        log_event('safety', 'estop_override_cancelled',
+                  'E-stop: Manual Override switched off, any running route stopped',
+                  severity=SEVERITY_ERROR)
+    if manual_route_state.get('running'):
+        manual_route_state['abort'] = True
+    _send_safety_torque_off('E-stop: DB123.DBX40.0 (system_safety_ok) is FALSE')
+
+
 def plc_auto_backend_tick():
     """
     Backend-owned PLC auto-move loop.
@@ -1139,6 +1157,8 @@ def plc_auto_backend_tick():
     working even while `robot-arm.html` is open and lets backend manual override
     pause PLC motion centrally for every client.
     """
+    _estop_cancels_manual_control(get_plc_cache())
+
     if plc_auto_backend_state['move_in_flight']:
         return
 
