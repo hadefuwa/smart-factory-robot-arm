@@ -2108,12 +2108,15 @@
               '<div class="pos-actions"><button class="ra-btn ra-btn-primary ra-btn-sm taught-move-btn" data-name="' + name + '">' +
               '<i class="material-icons" style="font-size:14px">send</i> Move Here</button></div>');
         } else if (taughtEditMode) {
-          var inp = function (axis) {
-            return '<label style="font-size:0.72rem;color:var(--text-muted)">' + axis.toUpperCase() +
-              ' <input class="ra-input taught-edit-' + axis + '" type="number" step="0.1" value="' + p[axis] + '" style="width:72px;padding:0.3rem 0.4rem"></label> ';
+          var inp = function (axis, label, unit, extra) {
+            var v = p[axis] != null ? p[axis] : '';
+            return '<label style="display:flex;flex-direction:column;gap:0.15rem;min-width:0;font-size:0.7rem;color:var(--text-muted)"' + (extra || '') + '>' +
+              '<span>' + label + ' <span style="opacity:.7">' + unit + '</span></span>' +
+              '<input class="ra-input taught-edit-' + axis + '" type="number" step="0.1" value="' + v + '" style="width:100%;min-width:0;padding:0.3rem 0.4rem"' + (axis === 'j6' ? ' placeholder="none" min="-180" max="180"' : '') + '></label>';
           };
-          body = '<div style="margin-bottom:0.45rem">' + inp('x') + inp('y') + inp('z') + ' mm</div>' +
-            '<div style="margin-bottom:0.45rem"><label style="font-size:0.72rem;color:var(--text-muted)" title="Gripper rotation (joint 6) when the arm arrives here. Leave empty to not rotate it.">J6 <input class="ra-input taught-edit-j6" type="number" step="0.1" min="-180" max="180" placeholder="none" value="' + (p.j6 != null ? p.j6 : '') + '" style="width:72px;padding:0.3rem 0.4rem"></label> &deg;</div>' +
+          body = '<div style="display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:0.4rem;margin-bottom:0.55rem">' +
+            inp('x', 'X', 'mm') + inp('y', 'Y', 'mm') + inp('z', 'Z', 'mm') +
+            inp('j6', 'J6', '&deg;', ' title="Gripper rotation (joint 6) when the arm arrives here. Leave empty to not rotate it."') + '</div>' +
             '<div class="pos-actions" style="gap:0.4rem">' +
             '<button class="ra-btn ra-btn-ghost ra-btn-sm taught-usearm-btn" data-name="' + name + '" title="Fill with where the arm is now">Use Arm</button>' +
             '<button class="ra-btn ra-btn-primary ra-btn-sm taught-save-btn" data-name="' + name + '">Save</button></div>';
