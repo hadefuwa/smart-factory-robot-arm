@@ -6,7 +6,7 @@
   <link rel="icon" type="image/png" href="/assets/img/favicon.png">
   <meta http-equiv="X-UA-Compatible" content="IE=edge,chrome=1" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Robot Arm - Smart Factory</title>
+  <title>Robot Arm Commissioning Tools - Smart Factory</title>
   <link rel="stylesheet" href="/assets/fontawesome/css/all.min.css">
   <link href="/assets/css/matrix-ui-template.css" rel="stylesheet" />
   <link href="/assets/css/professional-theme.css" rel="stylesheet" />
@@ -37,6 +37,12 @@
     .joint-avail { font-size: 0.72rem; font-weight: 700; padding: 0.2rem 0.5rem; border-radius: 1rem; }
     .joint-avail.ok   { background: var(--status-success-bg); color: var(--status-success); }
     .joint-avail.fail { background: var(--status-danger-bg); color: var(--status-danger); }
+    .ra-commission-banner { display: flex; gap: 0.75rem; align-items: flex-start; margin-bottom: 0.9rem; padding: 0.7rem 1rem; border: 1px solid var(--status-warning, #ffb040); border-left-width: 5px; border-radius: 8px; background: var(--status-warning-bg, rgba(255, 176, 64, 0.14)); font-size: 0.85rem; }
+    .ra-commission-banner .material-icons { color: var(--status-warning, #ffb040); font-size: 26px; }
+    .ra-commission-banner strong { display: block; font-size: 0.95rem; margin-bottom: 0.15rem; }
+    .ra-commission-banner span { color: var(--text-muted); }
+    .ra-commission-note { display: flex; gap: 0.5rem; align-items: center; margin-bottom: 0.9rem; padding: 0.5rem 0.8rem; border-radius: 6px; border: 1px solid var(--status-warning, #ffb040); background: var(--status-warning-bg, rgba(255, 176, 64, 0.14)); font-size: 0.82rem; }
+    .ra-commission-note .material-icons { color: var(--status-warning, #ffb040); font-size: 20px; }
     .joint-avail.warn { background: var(--status-warning-bg, rgba(255, 176, 64, 0.18)); color: var(--status-warning, #ffb040); }
     .joint-angle { font-size: 1.6rem; font-weight: 700; color: var(--text-white); letter-spacing: -0.5px; }
     .joint-angle span { font-size: 0.8rem; color: var(--text-secondary); font-weight: 400; margin-left: 2px; }
@@ -355,7 +361,7 @@
           <ul class="sf-template-menu menu gap-1" id="sidebar-menu">
             <li class="sf-menu-title"><span>Production</span></li>
               <li><a class="sf-nav-item flex items-center gap-3 rounded-lg" href="/index.html"><i class="material-icons">dashboard</i><span class="sf-nav-text">Dashboard</span></a></li>
-              <li><a class="sf-nav-item active flex items-center gap-3 rounded-lg" href="/robot-arm.html"><i class="material-icons">precision_manufacturing</i><span class="sf-nav-text">Robot Arm</span></a></li>
+              <li><a class="sf-nav-item active flex items-center gap-3 rounded-lg" href="/robot-arm.html"><i class="material-icons">precision_manufacturing</i><span class="sf-nav-text">Robot Arm Commissioning Tools</span></a></li>
               <li><a class="sf-nav-item flex items-center gap-3 rounded-lg" href="/vision.html"><i class="material-icons">visibility</i><span class="sf-nav-text">Vision System</span></a></li>
               <li><a class="sf-nav-item flex items-center gap-3 rounded-lg" href="/rfid.html"><i class="material-icons">nfc</i><span class="sf-nav-text">RFID Tracking</span></a></li>
               <li><a class="sf-nav-item flex items-center gap-3 rounded-lg" href="/plc-setup.html"><i class="material-icons">analytics</i><span class="sf-nav-text">PLC Setup</span></a></li>
@@ -370,6 +376,14 @@
 
       <!-- Main content -->
       <main class="sf-main flex-1 overflow-auto p-4 sm:p-6">
+
+        <div class="ra-commission-banner" role="alert">
+          <i class="material-icons">engineering</i>
+          <div>
+            <strong>Robot Arm Commissioning Tools</strong>
+            <span>For installation, setup and fault-finding by trained staff only. Not for classroom or student use. Moves are live and the arm can collide with the machine, the cubes or people: keep clear of the arm, keep a hand near the E-stop, and check the route before you move.</span>
+          </div>
+        </div>
 
         <!-- Tab bar -->
         <div class="ra-tabs" id="raTabs">
@@ -646,6 +660,7 @@
         <!-- TAB 3 — Settings                                        -->
         <!-- ═══════════════════════════════════════════════════════ -->
         <div class="ra-panel" id="tab-settings">
+          <div class="ra-commission-note"><i class="material-icons">warning</i> Commissioning only. Changing these settings alters how the arm moves and can damage the arm or the machine.</div>
           <div class="settings-grid">
 
             <div class="settings-card">
@@ -794,6 +809,7 @@
         <!-- TAB 5 — Positions                                       -->
         <!-- ═══════════════════════════════════════════════════════ -->
         <div class="ra-panel" id="tab-positions">
+          <div class="ra-commission-note"><i class="material-icons">warning</i> Commissioning only. Moving to or re-teaching a position changes how the whole machine behaves. Clear the arm's path first and test at low speed.</div>
 
           <div class="ra-section">
             <div class="ra-section-title">Setup Tools</div>
@@ -836,7 +852,7 @@
                 <input class="ra-input" id="taughtSpeed" type="number" min="2" value="20" style="width:72px">
                 <label class="ra-label" style="margin:0;white-space:nowrap" for="speedLimit" title="Top speed any move is clamped to: web moves and PLC auto-move. Saved on the Pi.">Limit</label>
                 <input class="ra-input" id="speedLimit" type="number" min="2" max="1000" value="100" style="width:72px">
-                <label class="ra-label" style="margin:0;white-space:nowrap;display:flex;align-items:center;gap:0.3rem" title="Ask the bridge for the tool pointing straight down on Cartesian moves (Ben's exact tool-down solver). Where no vertical pose exists it returns its best tilted pose.">
+                <label class="ra-label" style="margin:0;white-space:nowrap;display:flex;align-items:center;gap:0.3rem" title="Ask the bridge for the tool pointing straight down on Cartesian moves (the default tool-down solver). Where no vertical pose exists it returns its best tilted pose.">
                   <input type="checkbox" id="taughtToolDown" checked> Tool down
                 </label>
 
@@ -1050,6 +1066,7 @@
         </div>
 
         <div class="ra-panel" id="tab-protection">
+          <div class="ra-commission-note"><i class="material-icons">warning</i> Commissioning only. These values are written to the servos' EEPROM and survive a reboot. Wrong values can let the arm drive into an obstacle or trip while holding still. Only change them if you know why.</div>
           <div class="ra-section">
             <div class="ra-section-title">Collision auto-restart</div>
             <div style="font-size:0.85rem;color:var(--text-muted);max-width:760px;margin-bottom:0.6rem">
@@ -1076,9 +1093,9 @@
             <div class="ra-section-title">Servo overload protection (per joint)</div>
             <div style="font-size:0.85rem;color:var(--text-muted);max-width:760px;margin-bottom:0.75rem">
               <strong>Overload torque (0x24)</strong>: load % that counts as an overload. If the load stays above it for the
-              protection time (0x23, 10 ms units: factory 2000 ms, Ben 500 ms) the servo trips, and the collision stop then cuts torque on <em>all</em> joints and the arm goes limp.
+              protection time (0x23, 10 ms units: factory 2000 ms, default 500 ms) the servo trips, and the collision stop then cuts torque on <em>all</em> joints and the arm goes limp.
               <strong>Protective torque (0x22)</strong>: the torque % the servo drops to once it has tripped.
-              Factory: 80 / 20. Ben's commissioning profile: 40 / 10. Values are written to the servo's EEPROM and survive a reboot.
+              Factory: 80 / 20. Default commissioning profile: 40 / 10. Values are written to the servo's EEPROM and survive a reboot.
               Keep overload torque <em>above</em> the joint's resting load (shown live below) or the arm will trip while holding still.
             </div>
             <table class="ra-table" style="width:100%;max-width:900px;border-collapse:collapse">
@@ -1093,7 +1110,7 @@
             <div class="ctrl-row" style="margin-top:0.75rem">
               <button class="ra-btn ra-btn-ghost" id="protReadBtn"><i class="material-icons" style="font-size:16px">refresh</i> Read all</button>
               <button class="ra-btn ra-btn-primary" id="protApplyAllBtn">Apply all</button>
-              <button class="ra-btn ra-btn-ghost" id="protDefaultsBtn">Fill Ben profile (40 / 10)</button>
+              <button class="ra-btn ra-btn-ghost" id="protDefaultsBtn">Fill default profile (40 / 10)</button>
               <button class="ra-btn ra-btn-ghost" id="protResetPeakBtn">Reset peaks</button>
             </div>
             <div id="protMsg" style="font-size:0.85rem;margin-top:0.5rem"></div>

@@ -4,7 +4,7 @@
 
   const NAV_ITEMS = [
     { href: '/index.html', label: 'Dashboard', icon: 'dashboard', section: 'primary' },
-    { href: '/robot-arm.html', label: 'Robot Arm', icon: 'precision_manufacturing', section: 'primary' },
+    { href: '/robot-arm.html', label: 'Robot Arm Commissioning Tools', icon: 'precision_manufacturing', section: 'primary' },
     { href: '/vision.html', label: 'Vision System', icon: 'visibility', section: 'primary' },
     { href: '/rfid.html', label: 'RFID Tracking', icon: 'nfc', section: 'primary' },
     { href: '/plc-setup.html', label: 'PLC Setup', icon: 'analytics', section: 'primary' },
@@ -29,8 +29,8 @@
 
   const HERO_CONFIG = {
     '/robot-arm.html': {
-      kicker: 'Robot Control',
-      title: 'Operate and monitor the robot arm from one control surface.',
+      kicker: 'Commissioning Only',
+      title: 'Robot Arm Commissioning Tools: for trained staff setting up the machine.',
       description: 'Keep the existing motion, tool, settings, and emergency-stop flows, now presented in the unified Matrix shell.',
       variant: 'robot',
       chips: [
