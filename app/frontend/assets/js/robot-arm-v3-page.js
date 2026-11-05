@@ -2061,7 +2061,7 @@
 
   function taughtCardInputs(name) {
     var card = document.querySelector('#taughtGrid [data-card="' + name + '"]');
-    return card ? { x: card.querySelector('.taught-edit-x'), y: card.querySelector('.taught-edit-y'), z: card.querySelector('.taught-edit-z') } : null;
+    return card ? { x: card.querySelector('.taught-edit-x'), y: card.querySelector('.taught-edit-y'), z: card.querySelector('.taught-edit-z'), j6: card.querySelector('.taught-edit-j6') } : null;
   }
 
   async function fillTaughtFromArm(name) {
@@ -2072,6 +2072,8 @@
       var xyz = s && s.status && s.status.currentXYZ;
       if (!xyz) throw new Error('arm position not available');
       ins.x.value = xyz.x.toFixed(1); ins.y.value = xyz.y.toFixed(1); ins.z.value = xyz.z.toFixed(1);
+      var j6s = ((s.status && s.status.joints) || []).filter(function (j) { return j.joint === 6; })[0];
+      if (ins.j6 && j6s && j6s.angleDegrees != null) ins.j6.value = Number(j6s.angleDegrees).toFixed(1);
       taughtMsg('Filled ' + TAUGHT_LABELS[name] + ' from the arm. Press Save to keep it.', false);
     } catch (e) { taughtMsg('Could not read the arm: ' + e.message, true); }
   }
@@ -2082,7 +2084,7 @@
     try {
       await apiRequest('/api/robot-arm/taught-positions', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ name: name, x: Number(ins.x.value), y: Number(ins.y.value), z: Number(ins.z.value) })
+        body: JSON.stringify({ name: name, x: Number(ins.x.value), y: Number(ins.y.value), z: Number(ins.z.value), j6: ins.j6 && ins.j6.value !== '' ? Number(ins.j6.value) : null })
       });
       taughtMsg(TAUGHT_LABELS[name] + ' saved', false);
       await loadTaughtPositions();
@@ -2111,12 +2113,13 @@
               ' <input class="ra-input taught-edit-' + axis + '" type="number" step="0.1" value="' + p[axis] + '" style="width:72px;padding:0.3rem 0.4rem"></label> ';
           };
           body = '<div style="margin-bottom:0.45rem">' + inp('x') + inp('y') + inp('z') + ' mm</div>' +
+            '<div style="margin-bottom:0.45rem"><label style="font-size:0.72rem;color:var(--text-muted)" title="Gripper rotation (joint 6) when the arm arrives here. Leave empty to not rotate it.">J6 <input class="ra-input taught-edit-j6" type="number" step="0.1" min="-180" max="180" placeholder="none" value="' + (p.j6 != null ? p.j6 : '') + '" style="width:72px;padding:0.3rem 0.4rem"></label> &deg;</div>' +
             '<div class="pos-actions" style="gap:0.4rem">' +
             '<button class="ra-btn ra-btn-ghost ra-btn-sm taught-usearm-btn" data-name="' + name + '" title="Fill with where the arm is now">Use Arm</button>' +
             '<button class="ra-btn ra-btn-primary ra-btn-sm taught-save-btn" data-name="' + name + '">Save</button></div>';
         } else {
           body = '<div style="font-size:0.78rem;color:var(--text-muted);margin-bottom:0.45rem">' +
-            'X ' + p.x + ' &nbsp; Y ' + p.y + ' &nbsp; Z ' + p.z + ' mm</div>' +
+            'X ' + p.x + ' &nbsp; Y ' + p.y + ' &nbsp; Z ' + p.z + ' mm' + (p.j6 != null ? ' &nbsp; J6 ' + p.j6 + '&deg;' : '') + '</div>' +
             '<div class="pos-actions"><button class="ra-btn ra-btn-primary ra-btn-sm taught-move-btn" data-name="' + name + '">' +
             '<i class="material-icons" style="font-size:14px">send</i> Move Here</button></div>';
         }

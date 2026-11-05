@@ -469,6 +469,17 @@ def _taught_point(name: str) -> Dict[str, float]:
     except (TypeError, ValueError, KeyError):
         pass
     return dict(_TAUGHT_POSITIONS_DEFAULT[name])
+
+
+def _taught_j6(name: str) -> Optional[float]:
+    """Taught gripper (J6) rotation in degrees for a position, or None if none was recorded."""
+    try:
+        override = ((load_config().get('robot_arm') or {}).get('taught_positions') or {}).get(name)
+        if isinstance(override, dict) and override.get('j6') is not None:
+            return float(override['j6'])
+    except (TypeError, ValueError):
+        pass
+    return None
 plc_manual_override_state = {
     'until': 0.0,
     'source': None,
@@ -3284,6 +3295,46 @@ def _go_home_joints(st: dict) -> None:
             raise RuntimeError('Home stopped {:.1f} deg short of joint zero'.format(worst))
 
 
+J6_SPEED_STEPS_PER_SEC = 400
+J6_TOL_DEG = 3.0
+J6_TIMEOUT_S = 15.0
+
+
+def _set_j6_and_wait(st: dict, angle: float) -> None:
+    """Rotate the gripper (J6) to a taught angle and wait until it is there."""
+    st['message'] = 'Rotating gripper (J6) to {:.0f} deg'.format(angle)
+    with robot_arm_bridge_lock:
+        ws = robot_arm_bridge_state.get('ws')
+        if not (ws and robot_arm_bridge_state.get('connected')):
+            raise RuntimeError('Robot arm bridge not connected')
+        ws.settimeout(10)
+        try:
+            resp = send_robot_arm_command({'command': 'moveJoint', 'joint': 6, 'angle': float(angle),
+                                           'speed': J6_SPEED_STEPS_PER_SEC})
+        finally:
+            ws.settimeout(3)
+    if resp.get('type') not in ('success', 'moving'):
+        raise RuntimeError('J6 rotation refused: {}'.format(resp.get('message') or resp.get('type')))
+    t0 = time.time()
+    last = None
+    while True:
+        if st['abort']:
+            raise RuntimeError('Stopped')
+        if _collision_latch():
+            raise RuntimeError('Collision stop: servo overload, torque cut')
+        time.sleep(0.3)
+        _refresh_bridge_status()
+        joints = ((robot_arm_bridge_state.get('last_status') or {}).get('joints')) or []
+        j6 = next((j for j in joints if j.get('joint') == 6), None)
+        if j6 is not None:
+            last = float(j6.get('angleDegrees', 0.0))
+            if abs(last - angle) <= J6_TOL_DEG:
+                return
+        if time.time() - t0 > J6_TIMEOUT_S:
+            raise RuntimeError('Timed out rotating the gripper: J6 is at {} deg, wanted {:.0f} deg'.format(
+                'unknown' if last is None else '{:.0f}'.format(last), angle))
+
+
 def _route_failure_detail(st: dict, name: str, speed: float) -> str:
     """Multi-line explanation appended to a stopped route: the planned waypoints (with the
     failing one marked), where the arm is now, joint angles and loads, and the settings in force."""
@@ -3390,6 +3441,9 @@ def _manual_route_worker(name: str, speed: float):
                     current = cur
                     if _dist3(cur, wp) <= tol:
                         break
+        j6 = _taught_j6(name) if name != 'home' else None
+        if j6 is not None:
+            _set_j6_and_wait(st, j6)
         st['message'] = 'Arrived at {}'.format(name)
     except Exception as e:
         st['error'] = str(e)
@@ -3414,6 +3468,14 @@ def robot_arm_taught_positions():
             return jsonify({'success': False, 'error': 'x, y and z must be numbers (mm)'}), 400
         if not all(-1000 <= v <= 1000 for v in pt.values()):
             return jsonify({'success': False, 'error': 'x, y and z must be within +/-1000 mm'}), 400
+        j6 = None
+        if data.get('j6') not in (None, ''):
+            try:
+                j6 = round(float(data['j6']), 1)
+            except (TypeError, ValueError):
+                return jsonify({'success': False, 'error': 'J6 must be a number (degrees)'}), 400
+            if not -180 <= j6 <= 180:
+                return jsonify({'success': False, 'error': 'J6 must be between -180 and 180 degrees'}), 400
         if manual_route_state['running']:
             return jsonify({'success': False, 'error': 'A move is in progress; stop it first'}), 409
         with robot_arm_bridge_lock:
@@ -3444,13 +3506,16 @@ def robot_arm_taught_positions():
         if ik.get('type') != 'kinematicsInverseResult' or not ik.get('result'):
             return jsonify({'success': False, 'error': 'Unreachable: the arm cannot get to X {x} Y {y} Z {z}'.format(**pt)}), 422
         merged = {n: _taught_point(n) for n in _TAUGHT_ORDER}
-        merged[name] = pt
+        for n in _TAUGHT_ORDER:
+            if n != name and _taught_j6(n) is not None:
+                merged[n]['j6'] = _taught_j6(n)
+        merged[name] = dict(pt, j6=j6) if j6 is not None else pt
         _save_local_robot_arm_key('taught_positions', merged)
         log_event('manual', 'taught_position_edited',
-                  'Taught position {} set to X {x} Y {y} Z {z}'.format(name, **pt),
+                  'Taught position {} set to X {x} Y {y} Z {z} J6 {}'.format(name, j6, **pt),
                   severity=SEVERITY_INFO, name=name, **pt)
     return jsonify({'success': True, 'order': _TAUGHT_ORDER,
-                    'positions': {n: _taught_point(n) for n in _TAUGHT_ORDER},
+                    'positions': {n: dict(_taught_point(n), j6=_taught_j6(n)) for n in _TAUGHT_ORDER},
                     'cycle_disabled': _cycle_disabled(),
                     'route_via_home': _route_via_home(),
                     'arrival_tolerance_mm': _arrival_tolerance_mm(),
