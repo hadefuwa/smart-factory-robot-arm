@@ -1,0 +1,13 @@
+{
+  "version": 2,
+  "dgSpecHash": "RRFahr77U1Y=",
+  "success": true,
+  "projectFilePath": "c:\\Users\\Hamed\\OneDrive - MATRIX TECHNOLOGY SOLUTIONS\\Smart Factory 2 DP0056\\Software\\RaspberryPi Software\\API Examples\\CSharp\\RobotArmExample.csproj",
+  "expectedPackageFiles": [
+    "C:\\Users\\Hamed\\.nuget\\packages\\microsoft.netcore.app.ref\\8.0.13\\microsoft.netcore.app.ref.8.0.13.nupkg.sha512",
+    "C:\\Users\\Hamed\\.nuget\\packages\\microsoft.windowsdesktop.app.ref\\8.0.13\\microsoft.windowsdesktop.app.ref.8.0.13.nupkg.sha512",
+    "C:\\Users\\Hamed\\.nuget\\packages\\microsoft.aspnetcore.app.ref\\8.0.13\\microsoft.aspnetcore.app.ref.8.0.13.nupkg.sha512",
+    "C:\\Users\\Hamed\\.nuget\\packages\\microsoft.netcore.app.host.win-x64\\8.0.13\\microsoft.netcore.app.host.win-x64.8.0.13.nupkg.sha512"
+  ],
+  "logs": []
+}

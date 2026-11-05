@@ -2100,7 +2100,12 @@
         var card = document.createElement('div');
         card.className = 'pos-card';
         var body;
-        if (taughtEditMode) {
+        if (name === 'home') {
+          body = '<div style="font-size:0.78rem;color:var(--text-muted);margin-bottom:0.45rem">All joints at 0&deg; (zero pose)</div>' +
+            (taughtEditMode ? '' :
+              '<div class="pos-actions"><button class="ra-btn ra-btn-primary ra-btn-sm taught-move-btn" data-name="' + name + '">' +
+              '<i class="material-icons" style="font-size:14px">send</i> Move Here</button></div>');
+        } else if (taughtEditMode) {
           var inp = function (axis) {
             return '<label style="font-size:0.72rem;color:var(--text-muted)">' + axis.toUpperCase() +
               ' <input class="ra-input taught-edit-' + axis + '" type="number" step="0.1" value="' + p[axis] + '" style="width:72px;padding:0.3rem 0.4rem"></label> ';
