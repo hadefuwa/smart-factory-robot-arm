@@ -854,7 +854,7 @@ def _ik_and_move_to_xyz(x: float, y: float, z: float, speed_mm_per_sec: float,
     # surfacing to the operator as "invalid position" even though the
     # target was perfectly valid. Re-take control and retry once rather
     # than erroring out on a target that was never actually the problem.
-    if response.get('type') == 'error' and 'takeControl' in str(response.get('message', '')):
+    if response.get('type') == 'error' and _needs_take_control(response):
         send_robot_arm_command({'command': 'takeControl', 'clientName': 'sf2-backend', 'force': True})
         response = send_robot_arm_command(payload)
     return response
@@ -982,7 +982,7 @@ def _clear_collision_and_torque_on() -> bool:
         ws.settimeout(10)
         try:
             resp = send_robot_arm_command({'command': 'clearCollision'})
-            if resp.get('type') == 'error' and 'takeControl' in str(resp.get('message', '')):
+            if resp.get('type') == 'error' and _needs_take_control(resp):
                 send_robot_arm_command({'command': 'takeControl', 'clientName': 'sf2-backend', 'force': True})
                 resp = send_robot_arm_command({'command': 'clearCollision'})
             if resp.get('type') != 'success':
@@ -3048,6 +3048,13 @@ _ROBOT_ARM_EXPECTED_RESPONSE_TYPES = {
 }
 
 
+def _needs_take_control(response: Dict[str, Any]) -> bool:
+    """True when the bridge refused a command because nobody holds arm control. The wording has
+    changed between bridge versions ('Call takeControl first' / 'Use Take control first')."""
+    msg = str((response or {}).get('message', '')).lower()
+    return 'takecontrol' in msg or 'take control' in msg or 'no app has arm control' in msg
+
+
 def send_robot_arm_command(command_payload: Dict[str, Any]) -> Dict[str, Any]:
     """Send one command to Pi service and return its reply.
 
@@ -3740,7 +3747,7 @@ def robot_arm_clear_collision():
             ws.settimeout(10)
             try:
                 response = send_robot_arm_command({'command': 'clearCollision'})
-                if response.get('type') == 'error' and 'takeControl' in str(response.get('message', '')):
+                if response.get('type') == 'error' and _needs_take_control(response):
                     send_robot_arm_command({'command': 'takeControl', 'clientName': 'sf2-backend', 'force': True})
                     response = send_robot_arm_command({'command': 'clearCollision'})
                 _refresh_status_after_clear = response.get('type') == 'success'
