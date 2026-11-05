@@ -1070,11 +1070,11 @@
               <label style="display:flex;align-items:center;gap:0.3rem"><input type="checkbox" id="gripLiveOn" checked> Live</label>
               <span id="gripLiveNow" style="font-size:0.85rem;color:var(--text-muted)"></span>
             </div>
-            <div style="font-size:0.8rem;color:var(--text-muted);margin-top:0.5rem">Servo angle (&deg;, as reported by the tool)</div>
+            <div style="font-size:0.8rem;color:var(--text-muted);margin-top:0.5rem">Commanded angle (&deg;): the last angle the tool was told to go to. This servo has no position feedback, so the real jaw position is not measured.</div>
             <canvas id="gripLiveAngleCanvas" style="width:100%;max-width:760px;height:150px;display:block;margin-top:0.2rem"></canvas>
             <div style="font-size:0.8rem;color:var(--text-muted);margin-top:0.6rem">Servo current (raw)</div>
             <canvas id="gripLiveCanvas" style="width:100%;max-width:760px;height:170px;display:block;margin-top:0.2rem"></canvas>
-            <div style="font-size:0.8rem;color:var(--text-muted);margin-top:0.3rem">Last 30 s of the gripper servo's angle (0 to 180&deg;) and current (raw counts, 2000 = full scale), read about twice a second while this tab is open. Idle is about 95. Repeated spikes to full scale mean the servo is stalling or hunting: press Servo Off and check the Open and Closed angles.</div>
+            <div style="font-size:0.8rem;color:var(--text-muted);margin-top:0.3rem">Last 30 s of the commanded angle (0 to 180&deg;; a hobby servo reports no real position) and the servo current (raw counts, 2000 = full scale), read about twice a second while this tab is open. Idle is about 95. Repeated spikes to full scale mean the servo is stalling or hunting: press Servo Off and check the Open and Closed angles.</div>
           </div>
         </div>
 

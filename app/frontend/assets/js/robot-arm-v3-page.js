@@ -3154,7 +3154,7 @@
           samples.push({ t: Date.now() / 1000, v: isFinite(v) ? v : null, a: angle && isFinite(Number(angle.currentAngle)) ? Number(angle.currentAngle) : null });
           var cutoff = Date.now() / 1000 - WINDOW_S - 2;
           while (samples.length && samples[0].t < cutoff) samples.shift();
-          nowEl.textContent = 'Current ' + (isFinite(v) ? v : '?') + (angle ? '   Angle ' + angle.currentAngle + '\u00b0   Servo ' + (angle.enabled ? 'on' : 'off') : '');
+          nowEl.textContent = 'Current ' + (isFinite(v) ? v : '?') + (angle ? '   Commanded ' + angle.currentAngle + '\u00b0   Servo ' + (angle.enabled ? 'on' : 'off') : '');
         } catch (e) {
           nowEl.textContent = 'Live read failed: ' + e.message;
         } finally { busy = false; draw(); }
