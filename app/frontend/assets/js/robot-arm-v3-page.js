@@ -2114,7 +2114,7 @@
               '<span>' + label + ' <span style="opacity:.7">' + unit + '</span></span>' +
               '<input class="ra-input taught-edit-' + axis + '" type="number" step="0.1" value="' + v + '" style="width:100%;min-width:0;padding:0.3rem 0.4rem"' + (axis === 'j6' ? ' placeholder="none" min="-180" max="180"' : '') + '></label>';
           };
-          body = '<div style="display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:0.4rem;margin-bottom:0.55rem">' +
+          body = '<div style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:0.4rem;margin-bottom:0.55rem">' +
             inp('x', 'X', 'mm') + inp('y', 'Y', 'mm') + inp('z', 'Z', 'mm') +
             inp('j6', 'J6', '&deg;', ' title="Gripper rotation (joint 6) when the arm arrives here. Leave empty to not rotate it."') + '</div>' +
             '<div class="pos-actions" style="gap:0.4rem">' +
