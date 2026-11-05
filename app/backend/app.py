@@ -3056,6 +3056,18 @@ def _needs_take_control(response: Dict[str, Any]) -> bool:
 
 
 def send_robot_arm_command(command_payload: Dict[str, Any]) -> Dict[str, Any]:
+    """Send one command to the bridge. If the bridge refuses because nobody holds arm control (it
+    releases control after an idle timeout), take control once and send it again, so every caller
+    (page buttons, routes, gripper) self-heals instead of showing 'No app has arm control'."""
+    response = _send_robot_arm_command_raw(command_payload)
+    if (command_payload.get('command') not in ('takeControl', 'releaseControl', 'lockControl', 'unlockControl')
+            and response.get('type') == 'error' and _needs_take_control(response)):
+        _send_robot_arm_command_raw({'command': 'takeControl', 'clientName': 'sf2-backend', 'force': True})
+        response = _send_robot_arm_command_raw(command_payload)
+    return response
+
+
+def _send_robot_arm_command_raw(command_payload: Dict[str, Any]) -> Dict[str, Any]:
     """Send one command to Pi service and return its reply.
 
     Waits specifically for the reply type this command produces (see
