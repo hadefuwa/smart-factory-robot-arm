@@ -3027,6 +3027,14 @@
       var saved = JSON.parse(localStorage.getItem('sf2.gripper') || 'null');
       if (saved && isFinite(saved.closed) && isFinite(saved.open)) { closedIn.value = saved.closed; openIn.value = saved.open; }
     } catch (_) {}
+    // The Pi holds the real calibration so every browser and Cycle All agree, whichever
+    // way the gripper was assembled. Local storage above is only a fallback if the Pi is unreachable.
+    apiRequest('/api/robot-arm/gripper-config').then(function (r) {
+      if (r && r.gripper) {
+        closedIn.value = r.gripper.closed; openIn.value = r.gripper.open;
+        showPct(Number(el('gripSlider').value));
+      }
+    }).catch(function () {});
 
     function angles() {
       var c = Math.max(0, Math.min(180, Number(closedIn.value)));
@@ -3070,6 +3078,12 @@
       var a = angles();
       try { localStorage.setItem('sf2.gripper', JSON.stringify(a)); } catch (_) {}
       showPct(Number(el('gripSlider').value));
+      apiRequest('/api/robot-arm/gripper-config', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(a)
+      }).then(function () { msg('Calibration saved on the Pi'); })
+        .catch(function (e) { msg('Not saved on the Pi: ' + e.message, true); });
     }
     closedIn.addEventListener('change', saveCal);
     openIn.addEventListener('change', saveCal);

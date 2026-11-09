@@ -3710,6 +3710,51 @@ def robot_arm_locked_joints():
     return jsonify({'success': True, 'joints': _locked_joints_config()})
 
 
+GRIPPER_DEFAULT_CLOSED_DEG = 60.0
+GRIPPER_DEFAULT_OPEN_DEG = 120.0
+
+
+def _gripper_config() -> Dict[str, float]:
+    """End-tool gripper calibration: config robot_arm.gripper = {closed, open}, in
+    servo degrees (0-180). Stored on the Pi so every browser and Cycle All share it,
+    whatever way the gripper was assembled."""
+    closed, open_ = GRIPPER_DEFAULT_CLOSED_DEG, GRIPPER_DEFAULT_OPEN_DEG
+    try:
+        cfg = (load_config().get('robot_arm') or {}).get('gripper')
+        if isinstance(cfg, dict):
+            c, o = float(cfg.get('closed')), float(cfg.get('open'))
+            if 0 <= c <= 180 and 0 <= o <= 180:
+                closed, open_ = c, o
+    except (TypeError, ValueError):
+        pass
+    return {'closed': closed, 'open': open_}
+
+
+@app.route('/api/robot-arm/gripper-config', methods=['GET', 'POST'])
+def robot_arm_gripper_config():
+    """Read or set the gripper's servo angle at each end. Body: {closed, open},
+    both 0-180 degrees. Closed may be greater than open (that is how an inverted
+    gripper is set up). Saved on the Pi; the page picks it up on load."""
+    if request.method == 'POST':
+        data = request.get_json(silent=True) or {}
+        try:
+            closed, open_ = float(data.get('closed')), float(data.get('open'))
+        except (TypeError, ValueError):
+            return jsonify({'success': False, 'error': 'closed and open must be numbers'}), 400
+        if not (0 <= closed <= 180 and 0 <= open_ <= 180):
+            return jsonify({'success': False, 'error': 'closed and open must be between 0 and 180 degrees'}), 400
+        if closed == open_:
+            return jsonify({'success': False, 'error': 'closed and open must be different angles'}), 400
+        try:
+            _save_local_robot_arm_key('gripper', {'closed': closed, 'open': open_})
+        except Exception as e:
+            logger.error('Could not save gripper config: %s', e)
+            return jsonify({'success': False, 'error': str(e)}), 500
+        log_event('manual', 'gripper_config', 'Gripper calibration set: closed {}, open {} degrees'.format(closed, open_),
+                  severity=SEVERITY_INFO, closed=closed, open=open_)
+    return jsonify({'success': True, 'gripper': _gripper_config()})
+
+
 @app.route('/api/robot-arm/speed-limit', methods=['GET', 'POST'])
 def robot_arm_speed_limit():
     """Read or set the top Cartesian speed (mm/s) every move is clamped to:
