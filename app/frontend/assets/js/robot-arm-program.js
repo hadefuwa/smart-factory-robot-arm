@@ -23,8 +23,8 @@
   var BLOCKS = {
     home: {
       label: 'Home', icon: 'home', cat: 'motion',
-      fields: [],
-      summary: function () { return 'Go to home position'; }
+      fields: [{ key: 'speed', label: 'Speed mm/s', def: 20, min: 1, max: 200, step: 1 }],
+      summary: function (p) { return 'Go to home position @ ' + p.speed + ' mm/s'; }
     },
     moveTo: {
       label: 'Move To XYZ', icon: 'open_with', cat: 'motion',
@@ -503,7 +503,7 @@
     var p = b.params;
     switch (b.type) {
       case 'home':
-        var homeResp = await post('/api/robot-arm/home', { speed: 20 });
+        var homeResp = await post('/api/robot-arm/home', { speed: p.speed });
         checkMove(homeResp);
         await waitForLinearMove(homeResp);
         break;
