@@ -1075,6 +1075,7 @@ def start_collision_auto_restart():
 # again when it has been gone for FAULT_CLEAR_HOLD_S, with its duration and worst value.
 # Collisions are logged by the collision loop above (they carry the bridge's load detail).
 FAULT_CLEAR_HOLD_S = 2.0
+FAULT_NEEDS_SUSTAIN_S = {'over_temp': 3.0, 'under_voltage': 1.0}   # servo_fault and high_load log at once
 fault_monitor_state: Dict[Any, Dict[str, Any]] = {}
 
 
@@ -1113,6 +1114,15 @@ def _fault_monitor_tick() -> None:
             st = fault_monitor_state.get(key)
             if kind in active:
                 val, text = active[kind]
+                if st is None and kind in FAULT_NEEDS_SUSTAIN_S:
+                    # Temperature/voltage/load glitch for one sample now and then (J2 reads 150 C while sitting at 46 C).
+                    # Only log once the condition has held for a while.
+                    pend = fault_monitor_state.setdefault((n, kind, 'pending'), {'since': now, 'n': 0})
+                    pend['n'] += 1
+                    pend['last'] = now
+                    if now - pend['since'] < FAULT_NEEDS_SUSTAIN_S[kind] or pend['n'] < 3:
+                        continue
+                    del fault_monitor_state[(n, kind, 'pending')]
                 if st is None:
                     fault_monitor_state[key] = {'since': now, 'last_seen': now, 'worst': val, 'text': text}
                     log_event('fault', kind, 'J{}: {}'.format(n, text), severity=SEVERITY_ERROR if kind == 'servo_fault' else SEVERITY_WARN,
@@ -1121,6 +1131,8 @@ def _fault_monitor_tick() -> None:
                 else:
                     st['last_seen'] = now
                     st['worst'] = min(st['worst'], val) if kind == 'under_voltage' else max(st['worst'], val)
+            elif st is None:
+                fault_monitor_state.pop((n, kind, 'pending'), None)   # a one-sample blip: forget it
             elif st is not None and now - st['last_seen'] >= FAULT_CLEAR_HOLD_S:
                 del fault_monitor_state[key]
                 log_event('fault', kind + '_cleared', 'J{}: {} cleared after {:.1f} s, worst value {}'.format(
