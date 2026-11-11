@@ -655,8 +655,27 @@
     program: 'PLC paused — build and run sequences in the Program tab'
   };
 
+  // Which tabs each control mode shows (edit here to change). Anything not listed is hidden.
+  var ALL_VIEW = ['status', 'settings', 'dimensions', 'protection', 'graphs', 'faults', 'debug', 'commslog'];
+  var MODE_TABS = {
+    plc:     ALL_VIEW,                                                          // PLC drives the arm: monitoring and setup only
+    manual:  ['joint-control', 'positions', 'gripper'].concat(ALL_VIEW),        // hands-on tools
+    program: ['program', 'positions', 'gripper'].concat(ALL_VIEW)               // sequence builder
+  };
+
+  function applyModeTabs() {
+    var show = MODE_TABS[mode] || ALL_VIEW;
+    document.querySelectorAll('.ra-tab').forEach(function (t) {
+      t.style.display = show.indexOf(t.getAttribute('data-tab')) >= 0 ? '' : 'none';
+    });
+    var active = document.querySelector('.ra-tab.active');
+    if (!active || active.style.display === 'none') gotoTab(show[0]);
+  }
+  window.addEventListener('load', applyModeTabs);
+
   function paintMode() {
     window.sf2ArmMode = mode;
+    applyModeTabs();
     document.body.classList.toggle('mode-program', mode === 'program');
     document.querySelectorAll('.mode-btn').forEach(function (b) {
       b.classList.toggle('active', b.getAttribute('data-mode') === mode);
