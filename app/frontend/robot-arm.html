@@ -1258,6 +1258,38 @@
             </div>
             <div id="protMsg" style="font-size:0.85rem;margin-top:0.5rem"></div>
           </div>
+
+          <!-- Fault threshold config -->
+          <div class="ra-section">
+            <div class="ra-section-title">Fault Thresholds</div>
+            <div class="fault-config-grid">
+              <div class="fault-config-card">
+                <div class="fault-config-label"><i class="material-icons" style="font-size:13px;vertical-align:-2px">thermostat</i> Max Temperature</div>
+                <div class="fault-config-row">
+                  <input type="number" id="faultCfgTemp" min="30" max="120" step="1" value="60">
+                  <span class="fault-config-unit">°C</span>
+                </div>
+              </div>
+              <div class="fault-config-card">
+                <div class="fault-config-label"><i class="material-icons" style="font-size:13px;vertical-align:-2px">bolt</i> Min Voltage</div>
+                <div class="fault-config-row">
+                  <input type="number" id="faultCfgVolt" min="4" max="15" step="0.1" value="7.0">
+                  <span class="fault-config-unit">V</span>
+                </div>
+              </div>
+              <div class="fault-config-card">
+                <div class="fault-config-label"><i class="material-icons" style="font-size:13px;vertical-align:-2px">fitness_center</i> Max Load</div>
+                <div class="fault-config-row">
+                  <input type="number" id="faultCfgLoad" min="10" max="100" step="1" value="80">
+                  <span class="fault-config-unit">%</span>
+                </div>
+              </div>
+            </div>
+            <div style="margin-top:0.9rem;display:flex;align-items:center;gap:0.8rem">
+              <button class="ra-btn ra-btn-primary ra-btn-sm" id="faultCfgSaveBtn">Save Thresholds</button>
+              <span id="faultCfgMsg" style="font-size:0.8rem;min-height:1em"></span>
+            </div>
+          </div>
         </div>
 
         <div class="ra-panel" id="tab-graphs">
@@ -1371,38 +1403,6 @@
                   <tr><td colspan="8" style="color:var(--text-muted);text-align:center;padding:1.5rem">Waiting for data…</td></tr>
                 </tbody>
               </table>
-            </div>
-          </div>
-
-          <!-- Fault threshold config -->
-          <div class="ra-section">
-            <div class="ra-section-title">Fault Thresholds</div>
-            <div class="fault-config-grid">
-              <div class="fault-config-card">
-                <div class="fault-config-label"><i class="material-icons" style="font-size:13px;vertical-align:-2px">thermostat</i> Max Temperature</div>
-                <div class="fault-config-row">
-                  <input type="number" id="faultCfgTemp" min="30" max="120" step="1" value="60">
-                  <span class="fault-config-unit">°C</span>
-                </div>
-              </div>
-              <div class="fault-config-card">
-                <div class="fault-config-label"><i class="material-icons" style="font-size:13px;vertical-align:-2px">bolt</i> Min Voltage</div>
-                <div class="fault-config-row">
-                  <input type="number" id="faultCfgVolt" min="4" max="15" step="0.1" value="7.0">
-                  <span class="fault-config-unit">V</span>
-                </div>
-              </div>
-              <div class="fault-config-card">
-                <div class="fault-config-label"><i class="material-icons" style="font-size:13px;vertical-align:-2px">fitness_center</i> Max Load</div>
-                <div class="fault-config-row">
-                  <input type="number" id="faultCfgLoad" min="10" max="100" step="1" value="80">
-                  <span class="fault-config-unit">%</span>
-                </div>
-              </div>
-            </div>
-            <div style="margin-top:0.9rem;display:flex;align-items:center;gap:0.8rem">
-              <button class="ra-btn ra-btn-primary ra-btn-sm" id="faultCfgSaveBtn">Save Thresholds</button>
-              <span id="faultCfgMsg" style="font-size:0.8rem;min-height:1em"></span>
             </div>
           </div>
 

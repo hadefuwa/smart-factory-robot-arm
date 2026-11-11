@@ -661,9 +661,9 @@
     joints:    { label: 'Joint Control',       icon: 'tune',         members: ['joint-control'] },
     program:   { label: 'Program',             icon: 'account_tree', members: ['program'] },
     positions: { label: 'Positions & Gripper', icon: 'place',        members: ['positions', 'gripper'] },
-    status:    { label: 'Status',              icon: 'monitor_heart', members: ['status', 'graphs', 'faults'] },
+    status:    { label: 'Status',              icon: 'monitor_heart', members: ['status', 'graphs'] },
     setup:     { label: 'Setup',               icon: 'settings',     members: ['settings', 'dimensions', 'protection'] },
-    diag:      { label: 'Diagnostics',         icon: 'bug_report',   members: ['debug', 'commslog'] }
+    diag:      { label: 'Faults & Diagnostics', icon: 'bug_report',  members: ['faults', 'debug', 'commslog'] }
   };
   var MODE_GROUPS = {                       // which groups each control mode shows, first one opens by default
     plc:     ['status', 'setup', 'diag'],
