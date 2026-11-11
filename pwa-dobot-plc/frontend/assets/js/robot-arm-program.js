@@ -508,7 +508,7 @@
   function setRunUi(on) {
     running = on;
     var runBtn = el('progRunBtn'), stopBtn = el('progStopBtn');
-    if (runBtn) runBtn.disabled = on;
+    if (runBtn) runBtn.disabled = on || mode !== 'program';
     if (stopBtn) stopBtn.disabled = !on;
     var cv = el('progCanvas');
     if (cv) cv.classList.toggle('locked', on);
@@ -521,18 +521,11 @@
 
   async function runProgram() {
     if (running) return;
+    if (mode !== 'program') { log('Switch to Programmed mode to run a program', 'warn'); return; }
     if (!program.length) { log('Nothing to run — add some blocks first', 'warn'); return; }
     stopRequested = false;
     setRunUi(true);
     log('Program started (' + countBlocks(program) + ' blocks)');
-    try {
-      // Stop the PLC auto-move loop fighting us for the arm.
-      await post('/api/robot-arm/manual-override', { enabled: true, duration_sec: 3600 });
-    } catch (e) {
-      log('Could not pause PLC auto-move: ' + e.message + ' — aborting', 'error');
-      setRunUi(false);
-      return;
-    }
     try {
       await runList(program);
       log(stopRequested ? 'Program stopped' : 'Program finished', stopRequested ? 'warn' : 'ok');
@@ -543,11 +536,95 @@
       setActive(null);
       // Don't leave the suction running after a halted program.
       try { await toolCmd({ command: 'toolSetPwm', pwm1Duty: 0, pwm2Duty: 0, enable1: false, enable2: false }); } catch (_) {}
-      try { await post('/api/robot-arm/manual-override', { enabled: false }); log('PLC auto-move resumed'); } catch (_) {
-        log('Could not release manual override — it will expire on its own', 'warn');
-      }
+      // The PLC stays paused until the operator switches back to PLC Auto.
       setRunUi(false);
     }
+  }
+
+  // ── control mode: plc (default) | manual | program ──────────────────────
+  // PLC Auto: override off, web motion controls locked.
+  // Manual: override on, Joint Control jog enabled.
+  // Programmed: override on, jog locked, Program tab Run enabled.
+  // While not in PLC mode a heartbeat renews the backend override; if the page
+  // closes the heartbeat stops and the PLC takes over again within ~5 min.
+  var mode = 'plc';
+  var heartbeat = null;
+  var modeBusy = false;
+  var NOTES = {
+    plc: 'PLC is in control — web motion controls are locked',
+    manual: 'PLC paused — jog the arm from the Joint Control tab',
+    program: 'PLC paused — build and run sequences in the Program tab'
+  };
+
+  function paintMode() {
+    window.sf2ArmMode = mode;
+    document.body.classList.toggle('mode-program', mode === 'program');
+    document.querySelectorAll('.mode-btn').forEach(function (b) {
+      b.classList.toggle('active', b.getAttribute('data-mode') === mode);
+    });
+    var note = el('modeNote');
+    if (note) note.textContent = NOTES[mode];
+    var runBtn = el('progRunBtn');
+    if (runBtn) runBtn.disabled = running || mode !== 'program';
+  }
+
+  function startHeartbeat() {
+    stopHeartbeat();
+    heartbeat = setInterval(function () {
+      post('/api/robot-arm/manual-override', { enabled: true, duration_sec: 300 }).catch(function () {});
+    }, 60000);
+  }
+  function stopHeartbeat() { if (heartbeat) { clearInterval(heartbeat); heartbeat = null; } }
+
+  function gotoTab(name) {
+    var t = document.querySelector('.ra-tab[data-tab="' + name + '"]');
+    if (t) t.click();
+  }
+
+  async function setMode(next) {
+    if (modeBusy || next === mode) return;
+    if (running) { log('Stop the program before changing mode', 'warn'); return; }
+    var api = window.sf2Arm;
+    if (!api) { log('Page controls not ready', 'error'); return; }
+    var prev = mode;
+    modeBusy = true;
+    try {
+      if (next === 'plc') {
+        stopHeartbeat();
+        mode = 'plc';
+        await api.disableOverride();
+      } else {
+        mode = next;                       // set first so the countdown doesn't hand back to the PLC
+        await api.enableOverride();
+        api.setManualMoveEnabled(next === 'manual');
+        var tog = el('manualOverrideToggle');
+        if (tog) tog.checked = true;
+        startHeartbeat();
+        gotoTab(next === 'manual' ? 'joint-control' : 'program');
+      }
+    } catch (e) {
+      mode = prev;
+      log('Mode change failed: ' + e.message, 'error');
+      if (prev === 'plc') stopHeartbeat();
+    } finally {
+      modeBusy = false;
+      paintMode();
+    }
+  }
+
+  function bindModeBar() {
+    document.querySelectorAll('.mode-btn').forEach(function (b) {
+      b.addEventListener('click', function () { setMode(b.getAttribute('data-mode')); });
+    });
+    // The existing Manual Override switch on the Joint Control tab: keep the bar in step with it.
+    var tog = el('manualOverrideToggle');
+    if (tog) tog.addEventListener('change', function () {
+      if (running) return;
+      if (tog.checked && mode === 'plc') { mode = 'manual'; startHeartbeat(); }
+      else if (!tog.checked && mode !== 'plc') { mode = 'plc'; stopHeartbeat(); }
+      paintMode();
+    });
+    paintMode();
   }
 
   async function stopProgram() {
@@ -633,7 +710,12 @@
     render();
     bindCanvas();
     bindToolbar();
+    bindModeBar();
     setRunUi(false);
+    // If the backend is already paused (e.g. page reload mid-session), reflect that as Manual.
+    fetch('/api/robot-arm/manual-override').then(function (r) { return r.json(); }).then(function (d) {
+      if (d && d.enabled && mode === 'plc') setMode('manual');
+    }).catch(function () {});
     log('Ready. Drag blocks from the left into the program.');
   }
 

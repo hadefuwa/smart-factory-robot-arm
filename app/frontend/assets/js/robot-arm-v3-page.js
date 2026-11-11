@@ -1353,6 +1353,12 @@
   function tickOverrideCountdown() {
     plcAuto.overrideSecsLeft -= 1;
     var cdEl = el('overrideCountdown');
+    // In Manual / Web Program mode the mode bar owns the override (it renews
+    // it with a heartbeat), so the 10-minute countdown must not hand control
+    // back to the PLC mid-session.
+    if (plcAuto.overrideSecsLeft <= 0 && window.sf2ArmMode && window.sf2ArmMode !== 'plc') {
+      plcAuto.overrideSecsLeft = 600;
+    }
     if (plcAuto.overrideSecsLeft <= 0) {
       disableManualOverride();
     } else {
@@ -3340,6 +3346,13 @@
     loadDimensionsConfig();
     setCommsPaused(false);
   }
+
+  // Hook used by the Program tab's mode bar (robot-arm-program.js).
+  window.sf2Arm = {
+    enableOverride: function () { return enableManualOverride(); },
+    disableOverride: function () { return disableManualOverride(); },
+    setManualMoveEnabled: function (on) { setManualMoveEnabled(on); }
+  };
 
   window.addEventListener('beforeunload', function () {
     stopPolling();
