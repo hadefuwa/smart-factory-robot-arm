@@ -127,9 +127,34 @@
     return positionNames.map(function (n) { return { value: n, label: positionLabel(n) }; });
   }
 
+  // 'Route via Home' is stored on the Pi and shared with the Positions tab's own checkbox.
+  function setViaHomeUi(on) {
+    ['progViaHome', 'taughtViaHome'].forEach(function (id) { var c = el(id); if (c) c.checked = !!on; });
+  }
+
+  function bindViaHome() {
+    var c = el('progViaHome');
+    if (!c) return;
+    c.addEventListener('change', function () {
+      var want = c.checked;
+      if (running) { c.checked = !want; log('Stop the program before changing Route via Home', 'warn'); return; }
+      post('/api/robot-arm/route-via-home', { enabled: want }).then(function () {
+        setViaHomeUi(want);
+        log(want ? 'Route via Home: ON (routes hop through Home between stations)' : 'Route via Home: OFF (routes go straight between stations)');
+      }).catch(function (e) {
+        c.checked = !want;
+        log('Route via Home not changed: ' + e.message, 'error');
+      });
+    });
+    // Keep in step when the Positions tab's checkbox is used.
+    var other = el('taughtViaHome');
+    if (other) other.addEventListener('change', function () { c.checked = other.checked; });
+  }
+
   function loadPositions() {
     return fetch('/api/robot-arm/taught-positions').then(function (r) { return r.json(); }).then(function (d) {
       if (d && Array.isArray(d.order) && d.order.length) { positionNames = d.order.slice(); render(); }
+      if (d) setViaHomeUi(d.route_via_home !== false);
     }).catch(function () {});
   }
 
@@ -789,6 +814,7 @@
     bindCanvas();
     bindToolbar();
     bindModeBar();
+    bindViaHome();
     setRunUi(false);
     // If the backend is already paused (e.g. page reload mid-session), reflect that as Manual.
     fetch('/api/robot-arm/manual-override').then(function (r) { return r.json(); }).then(function (d) {

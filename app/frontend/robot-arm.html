@@ -285,6 +285,8 @@
     .prog-spacer { flex:1 1 auto; }
     .prog-state { font-size:0.75rem; font-weight:700; padding:0.2rem 0.6rem; border-radius:999px; background:var(--bg-card); border:1px solid var(--border); color:var(--text-secondary); }
     .prog-state.on { background:var(--status-success); color:#fff; border-color:transparent; }
+    .prog-opt { display:flex; align-items:center; gap:0.5rem; flex-wrap:wrap; margin:0 0 0.6rem; font-size:0.82rem; color:var(--text-primary); cursor:pointer; }
+    .prog-opt-note { font-size:0.74rem; color:var(--text-muted); }
     .prog-count { font-size:0.75rem; color:var(--text-muted); }
     .prog-help { font-size:0.78rem; color:var(--text-secondary); line-height:1.45; max-width:90ch; margin:0 0 0.8rem; }
     .prog-layout { display:grid; grid-template-columns:200px minmax(0,1fr); gap:1rem; align-items:start; }
@@ -708,6 +710,11 @@
             <button class="ra-btn ra-btn-ghost ra-btn-sm" id="progClearBtn">Clear</button>
             <input type="file" id="progImportFile" accept="application/json,.json" hidden>
           </div>
+          <label class="prog-opt" title="Pi-wide setting, shared with the Positions tab, the PLC auto-move and Cycle All.">
+            <input type="checkbox" id="progViaHome" checked>
+            <span><strong>Route via Home</strong> between stations</span>
+            <span class="prog-opt-note" id="progViaHomeNote">Applies to Move To Position blocks. This is a Pi-wide setting, so it also changes the PLC auto-move and Cycle All.</span>
+          </label>
           <p class="prog-help">
             Drag blocks from the left into the program (or click a block to add it to the end). Drop blocks inside
             <strong>Repeat</strong> to loop them. Running pauses the PLC auto-move so the two don't fight over the arm; it resumes when the program ends or you press Stop.
@@ -1509,6 +1516,6 @@
 
   <script src="/assets/js/app-shell.js"></script>
   <script src="/assets/js/robot-arm-v3-page.js"></script>
-  <script src="/assets/js/robot-arm-program.js?v=7"></script>
+  <script src="/assets/js/robot-arm-program.js?v=8"></script>
 </body>
 </html>
