@@ -51,6 +51,16 @@ The collision latch now carries `detail` ({lastLoad, lastLoadAgeMs, peakLoad3s, 
 
 Ben's `bb4035c` (2026-11-04 17:18, exact closed-form tool-straight-down IK in `kinematicsService.js`, J5 limit -60 deg in the guide) was taken unchanged; `kinematicsService.js` is again identical to his.
 
+## Gripper rotation during a linear move (2026-11-11)
+
+`server.js`, `executeLinearMove`: optional `endJoint6` (degrees) and `joint6DegPerSec` (default 35). The
+solver keeps joint 6 at its starting angle and every waypoint batch re-commands all six joints, so a
+separate J6 move sent while a path runs gets overwritten by the next waypoint. With `endJoint6` set, the
+path turns J6 toward it, never faster than `joint6DegPerSec`, so the gripper rotates while the arm travels.
+If the path ends first J6 is left part-way. The backend (`_manual_route_worker`, `_ik_and_move_to_xyz` in
+`app.py`) sends it on every leg of a route to a taught position that has a J6 angle, and still waits for J6
+to reach the taught angle after the last leg. Search for `endJoint6`. Re-apply after merging Ben's `server.js`.
+
 ## Servo EEPROM changes made on this arm (not code)
 
 - 2026-11-04: J5 minimum angle limit (register 0x09) set from -5 deg to -60 deg (raw 1365) to match Ben's URDF (`2d7fdb1`). The servo's own limit had stayed at -5 deg, so J5 stopped there and every move needing more wrist travel timed out short. After the fix all seven taught positions were reached within 1 to 10 mm.

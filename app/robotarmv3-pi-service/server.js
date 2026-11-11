@@ -1028,6 +1028,24 @@ async function handleCommand(ws, data) {
                 const stepDist  = (typeof stepMm === 'number' && stepMm > 0) ? stepMm : 2.0;
                 const intervalMs = Math.max(20, Math.round((stepDist / speed) * 1000));
 
+                // LOCAL PATCH (SF2): optional endJoint6 (degrees). The solver holds joint 6 at its
+                // starting angle for the whole path, and every waypoint batch re-commands it, so a
+                // separate J6 move sent alongside would be overwritten. Instead turn J6 toward
+                // endJoint6 inside the path, at no more than joint6DegPerSec (default 35, the same
+                // speed the backend uses for a stand-alone J6 move), so the gripper rotates while the
+                // arm travels. If the path ends first, J6 is left part-way and the caller finishes it.
+                if (typeof data.endJoint6 === 'number' && isFinite(data.endJoint6)
+                        && Array.isArray(startAngles) && typeof startAngles[5] === 'number') {
+                    const j6Rate  = (typeof data.joint6DegPerSec === 'number' && data.joint6DegPerSec > 0) ? data.joint6DegPerSec : 35;
+                    const j6Start = startAngles[5];
+                    const j6Delta = data.endJoint6 - j6Start;
+                    for (let i = 0; i < steps.length; i++) {
+                        const moved = Math.min(Math.abs(j6Delta), j6Rate * ((i + 1) * intervalMs / 1000));
+                        steps[i] = steps[i].slice();
+                        steps[i][5] = j6Start + Math.sign(j6Delta) * moved;
+                    }
+                }
+
                 linearPathRunning  = true;
                 linearPathClientWs = ws;
                 updateLed();

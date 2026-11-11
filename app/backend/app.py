@@ -809,7 +809,8 @@ def _clamp_speed(speed_mm_per_sec: float) -> float:
 
 
 def _ik_and_move_to_xyz(x: float, y: float, z: float, speed_mm_per_sec: float,
-                         orientation: Optional[Dict[str, float]] = None) -> Dict[str, Any]:
+                         orientation: Optional[Dict[str, float]] = None,
+                         end_j6: Optional[float] = None) -> Dict[str, Any]:
     """Drive the TCP in a straight Cartesian line to an XYZ target, seeded
     from the arm's last-known joint angles.
 
@@ -842,6 +843,11 @@ def _ik_and_move_to_xyz(x: float, y: float, z: float, speed_mm_per_sec: float,
     orientation = orientation or _default_tool_orientation()
     if orientation:
         payload['desiredOrientation'] = orientation
+    if end_j6 is not None:
+        # Turn the gripper (J6) toward this angle during the path, not after it. The bridge
+        # patch caps the turn at the same speed a stand-alone J6 move uses.
+        payload['endJoint6'] = float(end_j6)
+        payload['joint6DegPerSec'] = J6_SPEED_STEPS_PER_SEC / 11.37
 
     response = send_robot_arm_command(payload)
     # executeLinearMove (unlike moveJoint/stopAll) does not auto-grant
@@ -3428,6 +3434,9 @@ def _manual_route_worker(name: str, speed: float):
             wps[0] = (wps[0][0], wps[0][1], min(wps[0][2], current[2] + LIFT_MIN_RISE_MM))
         st['steps'] = len(wps)
         st['wps'] = wps
+        # Rotate the gripper while the arm travels. Every leg turns J6 toward the taught angle
+        # (rate-limited in the bridge); the wait after the loop finishes whatever is left.
+        j6 = _taught_j6(name) if name != 'home' else None
         home = _xyz_tuple(_taught_point('home'))
         for i, wp in enumerate(wps):
             if st['abort']:
@@ -3446,7 +3455,7 @@ def _manual_route_worker(name: str, speed: float):
                     raise RuntimeError('Robot arm bridge not connected')
                 ws.settimeout(15)
                 try:
-                    resp = _ik_and_move_to_xyz(wp[0], wp[1], wp[2], speed)
+                    resp = _ik_and_move_to_xyz(wp[0], wp[1], wp[2], speed, end_j6=j6)
                 finally:
                     ws.settimeout(3)
             if resp.get('type') not in ('success', 'moving', 'ikResult', 'linearPathStarted'):
@@ -3480,7 +3489,6 @@ def _manual_route_worker(name: str, speed: float):
                     current = cur
                     if _dist3(cur, wp) <= tol:
                         break
-        j6 = _taught_j6(name) if name != 'home' else None
         if j6 is not None:
             _set_j6_and_wait(st, j6)
         st['message'] = 'Arrived at {}'.format(name)
