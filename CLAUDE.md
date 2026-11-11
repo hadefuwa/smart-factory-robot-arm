@@ -111,14 +111,14 @@ Important blocks:
 
 ### Standing rules (apply to every task that touches code)
 
-1. **Start from the current code.** Before editing anything: `git fetch origin` and confirm `main` contains `origin/main` (rebase if not). Then run the drift check below. A stale local checkout is how work gets lost: on 2026-11-11 a checkout was found three weeks behind `origin/main`, and the Pi was running ~2,500 lines of edits that existed in no commit.
+1. **Work in the one canonical checkout, and start from the current code.** The canonical working copy is `Software/RaspberryPi Software` inside the Smart Factory 2 DP0056 folder (the one this file lives in). Its `main` runs well ahead of GitHub because commits are deployed to the Pi first and pushed later. Do **not** work in a second clone (a stray `Documents\sf2` clone existed on 2026-11-11 and was three weeks behind, which nearly led to the Pi being overwritten with stale files). Before editing anything: check `git log origin/main..HEAD` (expect local commits ahead, none behind), then run the drift check below.
 2. **Deploy straight to the Pi after every change** (standing instruction from the owner, 2026-11-11): edit on Windows, commit, then run `scripts/deploy-to-pi.sh`. Don't leave finished work undeployed and don't ask first. A backend or bridge change restarts that service, which briefly interrupts the production control loops; say so in the summary.
 3. **Never push to GitHub unless asked.** Committing locally is expected; pushing is the owner's call.
 4. **Never overwrite the Pi blindly.** The deploy script refuses if a file it would replace has changed on the Pi since the last deploy. If it reports DRIFT, do the snapshot procedure below. Do not use `--force`-style workarounds or plain `scp`.
 
 ### Layout facts that have caused mistakes
 
-- The code lives in `app/` in git and at `/home/pi/sf2/app/` on the Pi. The old name was `pwa-dobot-plc` (renamed 2026-10-28); an old checkout or a leftover `pwa-dobot-plc/` folder is stale and must not be edited or deployed.
+- The code lives in `app/` in git and at `/home/pi/sf2/app/` on the Pi. `main` here is ahead of `origin/main` by design; the Pi is deployed from this checkout and GitHub is pushed only when the owner decides. The old name was `pwa-dobot-plc` (renamed 2026-10-28); an old checkout or a leftover `pwa-dobot-plc/` folder is stale and must not be edited or deployed.
 - The Pi's `~/sf2` is a git checkout of `hadefuwa/smart-factory-robot-arm` that can't fetch. Its tracked files often show as modified only because of line endings or binary assets. Compare with `--ignore-cr-at-eol` before concluding anything.
 - `pi-deployed` is a **local git tag** meaning "the last commit whose `app/` text files are known to match the Pi". The deploy script moves it after a verified deploy. Check it with `git log --oneline pi-deployed..HEAD`.
 

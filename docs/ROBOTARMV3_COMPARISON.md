@@ -1,122 +1,124 @@
 # Our robot arm software vs Ben's RobotArmv3
 
-Date: 2026-11-04
+Date: 2026-11-11 (first written 2026-11-04; this revision re-measures everything against Ben's current `main`)
 Scope: the Raspberry Pi side of Smart Factory 2 (`Software\RaspberryPi Software`).
 Reference: `BenMatrixTSL/RobotArmv3`, folder `raspberry-pi-control-st3215`, and its
 `STANDALONE_SERVER_GUIDE.md`. Everything in the "Ben" columns comes from that repo and guide.
+Measured against a fresh clone of his `main` at `5ef0f4f` (2026-11-11). Section 10 says how each number was obtained.
+
+## How much do we differ? (the short answer)
+
+| Part | Size | Against Ben |
+|---|---|---|
+| **Bridge** (`app/robotarmv3-pi-service/`, 6,428 lines in the four main JS files) | our patches are **+134 / -5 lines in two files** (about 2%); everything else is byte-identical | **Close.** `server.js` +56 / -4, `servoWorker.js` +78 / -1 against the copy we took on 2026-11-04 |
+| **Behind him** | 2 commits on this folder (`503a43c`, `52c1674`), both end-tool firmware related | Small; the rest of his folder is already merged |
+| **Flask backend** (`app/backend/app.py`, 8,568 lines) | ours entirely | **Different design.** Ben has no equivalent; his counterpart is the Electron pendant, which we have not compared |
+| **Web page** (`robot-arm.html` 1,521 lines, `robot-arm-v3-page.js` 3,363 lines) | ours entirely | Different, and a lot bigger than his pendant cards |
+
+So the arm bridge is Ben's code; what makes us different is everything above it.
 
 ## Priority asks for Ben
 
-1. **IK solver (top priority): J4 rotating to silly positions.** With a position-only target the
-   wrist roll (J4) is free, and the numerical solver can land on any J4 that satisfies the position.
-   Asking for a tool-down orientation makes it worse, because vertical tool-down is not reachable
-   at our taught heights. We would like the solver to pick the solution closest to the current joint
-   angles (so J4 stays put unless it must move) and to treat orientation as a soft preference that
-   never beats reaching the position. Questions: how is the redundancy meant to be handled, does
-   his pendant ever pass `orientation`, and what is his J5 limit based on (section 9)? Our
-   experimental stacked solver (patch 5, section 3) is reference only: it is not deployed and has
-   not been validated on the arm.
-2. **Batched linear moves.** Update our bridge to include `5fa281b8` (section 4).
-3. **Arrival check and acceleration.** Switch our backend to the guide's `isMoving` x3 check and send
-   `setAcceleration` 30 on connect (section 5). This is our change, not his.
+1. **Joint-by-joint writes inside a "batched" linear move (new, top priority).** His `moveJointsBatch`
+   (`servoWorker.js`, identical to ours) loops over the joints and, for each, writes the speed, waits
+   15 ms (`BUS_GAP_BETWEEN_WRITES_MS`), then writes the goal. Six joints is at least 90 ms of pauses
+   per waypoint, against a waypoint interval of 33 to 40 ms. Goals therefore arrive 3 to 4 times
+   slower than the path expects, and J5 (the last joint that moves) gets each goal last. On 2026-11-11 J5
+   was seen lagging and moving slowly. This is read from the code and not yet measured on the arm. The
+   servo supports a single sync-write packet; our driver only implements sync read. Ask whether he has
+   considered sync write.
+2. **Per-joint speed cap with no coordination.** Each joint's speed is `1.25 x travel x 11.37 / interval`
+   (minimum 50 steps/s), then capped on its own at 3,400 steps/s (about 299 deg/s) in the driver. A capped joint does
+   not slow the others, so the path leaves the straight line and the servo is driven hard against its limit.
+   Question: should the waypoint time be stretched so that no joint exceeds a safe speed?
+3. **Tool-down IK near a joint limit.** With his exact tool-down solver (`bb4035c`, now in our bridge)
+   our taught Inspection point (273.2, 21.4, -112.7) needs J2 = -89.5 deg against a limit of -90 deg. The
+   straight-down path from Inspection (above) also jumps J3 by +21 deg in one waypoint about four steps in.
+   Replayed offline with his own code; see section 7. Ask how he expects positions at the edge of reach to be handled.
+4. **Arrival check and acceleration** are still our change to make (section 5).
 
-Servo protection settings and the control password were item 4 and are now done (section 1, point 4).
-Not verified: whether the arm's accuracy has improved since.
+Done since the first revision: the bridge is on his `main` (batched moves, exact tool-down IK, J5 limit -60 deg),
+our experimental solvers were removed, and servo protection is partly applied (section 1, point 4).
 
 ## 1. Summary
 
-1. **The bridge is Ben's code with five small local patches.** Our `app/robotarmv3-pi-service/`
-   is Ben's `raspberry-pi-control-st3215/` at commit `013a1a9` (2026-10-21) plus the changes in
-   section 3. His `server.js`, `servoWorker.js`, `robotArmST3215.js` and the guides are otherwise
-   unchanged.
-2. **We are 24 commits behind, and one of the missing fixes is the one we need.** On 2026-10-30
-   Ben changed linear moves so each waypoint is sent as one all-joint batch (`5fa281b8`). His note:
-   with separate per-joint commands "the joints fell out of step and the tip bowed off the line".
-   We still send six separate `moveJoint` commands per waypoint.
-3. **The real differences are in our Flask backend (`app/backend/app.py`), not the bridge.** It
-   decides a move has finished by checking the tip XYZ against a tolerance. The guide says to wait
-   for no joint to report `isMoving` for three status pushes. This is the main reason routes
-   "time out" with the arm a few mm away.
-4. **The servos are partly on Ben's profile.** Read back from all six joints on 2026-11-04: overload
-   torque 40% (0x24) and protective torque 10% (0x22) are applied (written 12:07 from the Protection
-   tab, using the control password, which now exists on the Pi). Still at factory values: P=32, D=32,
-   I=0 (Ben: P=20, I=2), protection time raw 200 (Ben: 500 ms = raw 50 in 10 ms units) and protection
-   current raw 54 (Ben: 650 mA). The acceleration register was 0 on the joints we read earlier,
-   whereas his pendant writes 30 on connect; not re-checked.
-5. **J5's limit differs from Ben's URDF.** His file says -5° to +90°. On our arm J5 has been
-   measured to about -44° and driven to +100°. Worth asking Ben whether this is a different
-   mechanical zero or just a conservative limit.
-6. **The Pi is not running exactly what is in the repo.** `kinematicsService.js` and
-   `kinematics.urdf` in the repo are newer than the deployed ones (see section 2).
+1. **The bridge is Ben's code with four small local patches** (section 3), **2 commits behind**. It was
+   merged with his `main` on 2026-11-04 (`b9b5402`) and again for `2d7fdb1` and `bb4035c` the same day.
+   `robotArmST3215.js`, `kinematicsService.js` and `kinematics.urdf` are now identical to his.
+2. **Batched linear moves are in.** We no longer send six separate `moveJoint` commands per waypoint; the
+   all-joint batch (`5fa281b8`) is deployed. The bus-level behaviour inside that batch is the new top ask above.
+3. **The real differences are in our Flask backend (`app/backend/app.py`) and page.** Routes, taught
+   positions, the PLC auto-move, collision auto-restart and the Program tab are ours. Move completion
+   is still decided by tip XYZ against a tolerance for route legs; only the joint-space Home uses the guide's
+   `isMoving` x3 test.
+4. **The servos are partly on a commissioning profile.** Recorded in `LOCAL_PATCHES.md` on 2026-11-04 and not
+   re-read from the servos for this revision: J5 minimum angle limit -60 deg (raw 1365), overload torque 80% on J1 to J5
+   and 40% on J6, protective torque 10%, protection time raw 50. Our earlier text said overload 40%; the later
+   record says 80%, so confirm by reading the registers. Still at factory values: P=32, D=32, I=0 (Ben: P=20, I=2;
+   `servo-pid-config.json` is marked `factory-defaults`), protection current, and the acceleration register (his pendant writes 30 on connect).
+5. **J5's limit is settled.** Ben's URDF now has J5 from -60 to +90 deg (`2d7fdb1`), matching the arm and the servo
+   limit we set. The old question about -5 deg is closed.
+6. **The Pi runs what is in the repo.** On 2026-11-11 every code file under `app/` on the Pi matched `HEAD`
+   (line endings ignored), including the J6 and Program tab changes. The Pi also holds untracked extras
+   (`ws_xyz_tour.js`, `.bak` files, backup folders) that are not in git.
 
 ## 2. What runs where
 
 | Part | Location on the Pi | Source in this repo | Based on Ben? |
 |---|---|---|---|
-| Bridge (WebSocket :8090, servo worker) | `/home/pi/sf2/app/robotarmv3-pi-service/`, service `robotarmv3-pi` | `app/robotarmv3-pi-service/` | Yes, `013a1a9` plus patches |
-| Pristine copy of Ben's folder | not deployed | `raspberry-pi-control-st3215/` (see its `UPSTREAM.md`) | Yes, unmodified |
+| Bridge (WebSocket :8090, servo worker) | `/home/pi/sf2/app/robotarmv3-pi-service/`, service `robotarmv3-pi` | `app/robotarmv3-pi-service/` | Yes, `bb4035c` plus patches |
+| Pristine copy of Ben's folder | not deployed | `raspberry-pi-control-st3215/` (see its `UPSTREAM.md`, commit `bb4035c`) | Yes, unmodified |
 | Flask backend (HTTPS :8080), PLC link, routing, cameras | `/home/pi/sf2/app/backend/`, service `smart-factory` | `app/backend/app.py` | No, ours |
-| Robot arm web page | `/home/pi/sf2/app/frontend/robot-arm.html` + `assets/js/robot-arm-v3-page.js` | same | No, ours |
-| Servo settings (EEPROM) | inside each servo | none | Overload 40% and protective 10% applied; P/I, protection time and current not yet |
+| Robot arm web page | `/home/pi/sf2/app/frontend/robot-arm.html` + `assets/js/robot-arm-v3-page.js` + `robot-arm-program.js` | same | No, ours |
+| Servo settings (EEPROM) | inside each servo | none | Partly applied, see section 1 |
 
-Repo against Pi (line endings ignored):
-
-| File | Repo against Pi |
-|---|---|
-| `server.js`, `servoWorker.js`, `robotArmST3215.js` | identical |
-| `kinematicsService.js` | **different**: the repo has the combined position-and-tool-direction solver, which has not been deployed |
-| `kinematics.urdf` | **different**: the repo has J5 widened to -40°..+100°, not deployed |
-
+Repo against Pi (line endings ignored): identical on every tracked code file as of 2026-11-11.
 Bridge service environment: `PORT=8090`, `SERIAL_PORT=/dev/serial0`, `SERIAL_BAUDRATE=1000000`.
 
 ## 3. Our patches to Ben's bridge (all marked `LOCAL PATCH (SF2)`)
 
-| # | File | What we changed | Why | Upstream candidate? |
-|---|---|---|---|---|
-| 1 | `server.js` | `PORT` from env, default 8090 (was 8080) | 8080 is the Flask backend | Yes, trivial |
-| 2 | `servoWorker.js` | `SERIAL_BAUDRATE` from env | one variable instead of a code edit | Yes, trivial |
-| 3 | `servoWorker.js`, `server.js` | **Collision stop**: a servo overload error cuts torque on all joints, aborts the linear path and latches; `moveJoint` and torque-on are refused until `clearCollision`. New commands `clearCollision`, `simulateCollision`; `collision` field in every status | the servo's own protection only drops to about 20% torque and the arm sags while a path keeps running | Worth offering to Ben |
-| 4 | `kinematicsService.js`, `server.js` | **Locked joints** in IK: `kinematicsSetLockedJoints` holds a joint (for example J4) at a fixed angle in both solvers | J4 wandered to about -45° | Optional; currently off |
-| 5 | `kinematicsService.js` (repo only) | `_stackedOrientationIK`: solves position and tool direction together | his solver treats tool direction as a weak tiebreaker, so the tool stays tilted | Not deployed; currently unused |
-| 6 | `kinematics.urdf` (repo only) | J5 limits -0.698..+1.745 rad | measured travel on our arm | Not deployed |
+| # | File | What we changed | Size | Why | Upstream candidate? |
+|---|---|---|---|---|---|
+| 1 | `server.js` | `PORT` from env, default 8090 (was 8080) | 1 line | 8080 is the Flask backend | Yes, trivial |
+| 2 | `servoWorker.js` | `SERIAL_BAUDRATE` from env | 1 line | one variable instead of a code edit | Yes, trivial |
+| 3 | `servoWorker.js`, `server.js` | **Collision stop** and its detail: a servo overload cuts torque on all joints, aborts the linear path and latches until `clearCollision`. Commands `clearCollision`, `simulateCollision`; `collision` (with the last load and 3 s peak) in every status | about 110 lines | the servo's own protection only drops to about 20% torque and the arm sags while a path keeps running | Worth offering to Ben |
+| 4 | `server.js` | **Gripper rotation during a linear move**: optional `endJoint6` and `joint6DegPerSec` turn J6 inside the path | about 30 lines | the path re-commands all six joints every waypoint, so a separate J6 move is overwritten | Optional |
+| - | `server.js` | `kinematicsSetLockedJoints` stub: replies "no locked joints" | few lines | our backend sends it on connect | No |
 
-Other bridge-folder differences that are not code changes: `servo-pid-config.json` (generated, holds
-factory P/D/I values), `robotarmv3-pi.service` (our systemd unit, replacing his
-`st3215-server.service`), `package-lock.json`, and `LOCAL_PATCHES.md`.
+Removed since the first revision: the locked-joint IK and the stacked position-plus-tool-direction solver (patches 4 and 5), and the widened J5 URDF limit (patch 6). They remain in git history.
+
+Bridge-folder differences that are not code changes: `servo-pid-config.json` (generated, factory P/D/I values),
+`robotarmv3-pi.service` (our systemd unit, replacing his `st3215-server.service`), `package-lock.json`, and
+`LOCAL_PATCHES.md`. Not copied on purpose: `install-service.sh`, `uninstall-service.sh`, `st3215-server.service`
+(his installer edits the Pi boot config, and this Pi uses a different Bluetooth overlay).
 
 ## 4. Where we are behind Ben
 
-24 upstream commits since `013a1a9`; five touch the bridge folder:
+2 upstream commits on `raspberry-pi-control-st3215` since our copy (`bb4035c`); 4 in the whole repo.
 
 | Commit | Date | Change | Effect for us |
 |---|---|---|---|
-| `5fa281b8` | 2026-10-30 | Linear moves: each waypoint sent as **one batch** (`moveJointsBatch`) with a 1.25 speed margin and wall-clock pacing; only the newest waypoint is kept if the bus falls behind | **Directly relevant** to joints lagging unevenly and missing points |
-| `0421e66b` | 2026-10-30 | Control is never granted implicitly; a bus write without `takeControl` is refused | Our backend already takes control explicitly; no change needed |
-| `832f3e54` | 2026-10-30 | Every control-gated command renews the 5-minute idle timeout | Fewer "control released" surprises |
-| `7865a526` | 2026-10-30 | Consistent read-only message when control is missing | Cosmetic |
-| `1f8f5225` | 2026-10-28 | Pendant stops taking control automatically on connect | Not our code |
+| `503a43c` | 2026-11-09 | End-tool servo powers on when moved and off after 2 s still (firmware minor 5); Enable/Disable buttons removed from his pendant; register 48 becomes read-only "powered" | Our Gripper tab "Release" button and `toolSetServoEnabled` calls become redundant. Needs the end-tool firmware flashed from his Flowcode project |
+| `52c1674` | 2026-11-06 | End-tool firmware saves pulse range, slew rate and current limit to EEPROM and applies the pulse range (minor 4); `servoWorker.js` write ranges for registers 51 and 53 now 1000 to 2500 us | Small `servoWorker.js` change; our copy takes it cleanly |
 
-His guide text also changed: the fixed lock password in the old guide is gone. It is now a control password
-read from `/etc/robot-arm-st3215/control-password`, created with `set-control-password.sh`
-(see his `MULTI_CLIENT.md`).
+Not checked: which firmware minor our end-tool ESP32 runs. Pulling both commits is safe for the bridge code, but the behaviour change only appears once the firmware is flashed.
+The commits that made us "24 behind" in the first revision (`5fa281b8`, `0421e66b`, `832f3e54`, `7865a526`, `1f8f5225`) are all taken.
 
-Our Pi now has that file (`/etc/robot-arm-st3215/control-password`, created 2026-11-04 11:12), and
-the raw servo EEPROM write works: the bridge log shows 0x22 and 0x24 written on J1 to J6 at 12:07.
-Before that the bridge logged "password-protected features are disabled".
+His guide still uses a control password read from `/etc/robot-arm-st3215/control-password`; our Pi has that file, and the raw servo EEPROM write works.
 
 ## 5. Where our backend departs from the Standalone Server Guide
 
-| Topic | Guide (section) | What we do | Effect | Suggested change |
+| Topic | Guide (section) | What we do now | Effect | Suggested change |
 |---|---|---|---|---|
-| Deciding a move is done | Wait until no joint has `isMoving` for **3 consecutive status pushes**, with a timeout (section 5) | Poll tip XYZ until within a tolerance (now 5 mm; was 20 mm stations and 30 mm Home) | Servos sag a few mm to 25 mm short, so legs time out even though the move finished | Use the guide's method; judge accuracy afterwards rather than blocking on it |
-| Move type | Point-to-point: IK seeded from current angles, optional refine, `moveJoint` per joint with coordinated speeds. `executeLinearMove` is for straight lines, keep `stepMm` at 2 or more (sections 6, 7) | `executeLinearMove` for every move, including long repositioning moves | Many small bus writes, the move most exposed to a noisy bus | Use joint-space moves for repositioning and linear only where a straight line matters |
-| Acceleration | The server does not set it; the pendant writes **30** on connect; low values make `speed` have no effect (section 6) | Never sent. Register reads 0 on J3 | Speed behaviour is unlike his | Send `setAcceleration` 30 on connect, then test |
-| Joint limits | `moveJoint` does not enforce them; clamp in the client (sections 7, 8) | The page carries its own default limits (J2 -90..90, J3 -100..100, J4 -180..180, J5 -90..90) that differ from the URDF (J2 -90..40, J3 and J4 +-90, J5 -5..90); nothing clamps raw `moveJoint` calls | Solver can refuse reachable points; limits disagree between the page and bridge | Use one set (the URDF), clamp in the client, settle J5's real limit with Ben |
-| Overload protection | Registers are a commissioning decision, not a runtime client action; the raw EEPROM write needs the control password (sections 8, 12) | The page's Protection tab writes them (needs the control password, now set) | Works; 0x22 and 0x24 applied on all joints | Treat as commissioning; finish Ben's profile (P/I, time, current), then remove or hide the tab |
-| Tool direction | Optional `orientation` in IK; position is prioritised over direction (section 7) | Sent on every move for a while (`tool_down`) | Tilt, J4 swings and failed final waypoints | Now **off by default**; keep off |
-| Tool-tip speed | Cap joint speed at about 120°/s (section 6) | Speed limit raised to 1000 mm/s | Large joint speeds at long reach | Return the limit to a sane value; he suggests moderate speeds near full reach |
-| Link dimensions | The bridge takes a whole URDF with `kinematicsLoadURDF`; there is no `setKinematicsConfig` | The backend sends `setKinematicsConfig` on connect and from the Joint Dimensions tab (`apply_saved_robot_arm_dimensions_to_bridge`) | The bridge rejects it, so that tab cannot change the solver. No dimensions are saved on the Pi, and the bridge runs the `kinematics.urdf` file (log: "Loaded URDF ... maxReach 511.7 mm") | Remove the call, or send a URDF with `kinematicsLoadURDF` |
-| Zeros | Do not change joint zero positions; 0° on every joint is the home pose with the tool pointing down (section 8) | Our taught "Home" is an XYZ that is 19 mm from the all-zero pose and is reached through whatever posture the solver picks | Home differs from run to run | Define Home as the all-zero joint pose |
+| Deciding a move is done | Wait until no joint has `isMoving` for **3 consecutive status pushes**, with a timeout (section 5) | Joint-space Home uses exactly that. Route legs poll tip XYZ against a tolerance: constants 5 mm, and the Positions tab "Tolerance" box, which is **20 mm** on the Pi | Servos can sag short of a tight tolerance, so legs time out; a loose one lets the next leg start while the path is still running (the bridge then refuses with "A linear path is already running") | Use the guide's method for route legs too; our Program tab now waits out the path duration and retries that refusal |
+| Move type | Point-to-point: IK seeded from current angles, `moveJoint` per joint with coordinated speeds. `executeLinearMove` is for straight lines, keep `stepMm` at 2 or more (sections 6, 7) | `executeLinearMove` for every XYZ move, including long repositioning moves; `stepMm` grows with speed (about speed x 0.033, so 16 to 23 mm at 500 to 700 mm/s) | Few, large waypoints at high speed; big joint jumps near the edge of reach | Joint-space moves for repositioning; linear only where a straight line matters |
+| Acceleration | The server does not set it; the pendant writes **30** on connect; low values make `speed` have no effect (section 6) | The backend never sends it. The page has a per-joint Accel control in Settings. The register value was 0 when last read (J3) | Speed behaviour differs from his | Send `setAcceleration` 30 on connect, then test |
+| Joint limits | `moveJoint` does not enforce them; clamp in the client (sections 7, 8) | The page's Joint Dimensions defaults (J2 -90..90, J3 +-100, J4 +-180, J5 -90..90) differ from the URDF (J2 -90..40, J3 +-90, J4 +-90, J5 -60..90); nothing clamps raw `moveJoint` calls. J2 was seen at -91.7 deg, past its limit | Limits disagree between the page and bridge | Use the URDF set, clamp in the client |
+| Overload protection | Registers are a commissioning decision, not a runtime client action (sections 8, 12) | Protection tab writes them with the control password; **plus our own collision latch and a 3 s auto-restart** (see section 6) | Works; the auto-restart re-enables torque 3 s after a trip, so the arm drops during those 3 s | Decide whether the arm should be held or allowed to drop on a trip |
+| Tool direction | Optional `orientation` in IK; position is prioritised over direction (section 7) | **On by default** (`tool_down` default true; on the Pi now). Changed from "off" because his exact tool-down solver replaced ours | Smooth where reachable; near the edge of reach the straight-down path jumps and J2 hits its limit (section 7) | Re-teach points with margin, or turn it off for those moves |
+| Tool-tip speed | Cap joint speed at about 120 deg/s (section 6) | Speed limit 1000 mm/s (config and hard maximum). Runs at 500 to 700 mm/s were used on 2026-11-11 | Per-joint demands above the 3,400 steps/s driver cap even at 50 mm/s on one path | Return the limit to a sane value; he suggests moderate speeds near full reach |
+| Link dimensions | The bridge takes a whole URDF with `kinematicsLoadURDF`; there is no `setKinematicsConfig` | The backend still sends `setKinematicsConfig` on connect and from the Joint Dimensions tab; `server.js` has no such command | The bridge rejects it, so that tab cannot change the solver; the bridge runs `kinematics.urdf` | Remove the call, or send a URDF with `kinematicsLoadURDF` |
+| Zeros | Do not change joint zero positions; 0 deg on every joint is the home pose with the tool pointing down (section 8) | Routes to Home end in a joint move to all zeros (done). The `/api/robot-arm/home` endpoint (Home All, and the Program tab's Home block) still drives to the taught Home XYZ in a straight line | Two different "Home" behaviours | Make the endpoint use the joint-zero Home too |
 
 ## 6. Our additions in the backend and page
 
@@ -124,54 +126,66 @@ Not part of Ben's design; each is a candidate to simplify or remove.
 
 | Feature | Setting | State now |
 |---|---|---|
-| Routes with a lift, hop through Home, "above" approach points | `route_via_home`, `cycle_disabled` (Positions tab ticks) | Via Home on; above points switched off by the user |
+| Routes with a lift, hop through Home, "above" approach points | `route_via_home`, `cycle_disabled` (Positions tab ticks; also a checkbox on the Program tab) | Via Home **off** on the Pi when last read (2026-11-11); all above points in use |
 | Minimum lift of 60 mm | `LIFT_MIN_RISE_MM` | On |
-| Arrival tolerance | `PLC_AUTO_TARGET_TOLERANCE_MM`, `PLC_AUTO_HOME_WAYPOINT_TOLERANCE_MM` | 5 mm both |
-| Tool-down orientation | `robot_arm.tool_down` | Off |
-| Locked IK joints | `robot_arm.locked_joints` | None |
-| Manual Override, PLC auto-move master switch | `robot_arm.plc_auto_move_enabled` | Auto-move off |
-| Gripper tab, Cycle All, Edit Positions, Protection tab | page only | On |
+| Arrival tolerance | `PLC_AUTO_TARGET_TOLERANCE_MM`, `PLC_AUTO_HOME_WAYPOINT_TOLERANCE_MM`; Positions tab box | 5 mm constants, 20 mm box on the Pi |
+| Taught gripper (J6) angle per position, rotated during the move | `taught_positions` (J6 field) | On |
+| Tool-down orientation | `robot_arm.tool_down` | **On** (default) |
+| Locked IK joints | `robot_arm.locked_joints` | No effect: the bridge stub replies none |
+| Manual Override, PLC auto-move master switch | `robot_arm.plc_auto_move_enabled` | Auto-move on, gated until the PLC asserts a command; override survives a restart |
+| Collision auto-restart | `collision_auto_restart_*` | On: torque back 3 s after a trip, locks out after 3 in 20 s, reset input I0.2 |
+| E-stop | page | Ends Manual Override, aborts the running route and cuts torque |
+| Gripper tab (calibration saved on the Pi), live angle and current charts | page + `gripper-config` | On |
+| Commissioning banners ("not for classroom use") | page | On |
+| Control mode bar (PLC Auto / Manual / Programmed) and **Program tab** (drag-and-drop sequences: Home, Move To XYZ, Move To Position, Move Joint, Gripper, Wait, Repeat) | page only; mode uses the Manual Override endpoint with a renewing heartbeat | On, added 2026-11-11 |
+| Protection tab, Cycle All, Edit Positions | page only | On |
 
 ## 7. Symptoms and the most likely cause
 
 | Symptom | Most likely cause | Evidence |
 |---|---|---|
-| "Timed out before reaching waypoint N" with the arm a few mm short | XYZ arrival test is tighter than servo sag | Home reached to 7.9 mm and timed out at 5 mm |
-| A 22 mm lift never completes | Servos on factory P with no I term do not act on a small error against gravity (P and I are still factory values) | J3 +1 to +4° commands: no movement, current 4 to 26 (measured before the 2026-11-04 protection changes) |
-| Inspection about 25 mm short, J4 near -45° | Solver chose a different posture from the hand-taught one; J2 stalled 5° short | IK needs J2 -78°, arm stopped at -73° |
-| Joints reaching targets unevenly during linear moves | Per-joint `moveJoint` in linear paths; fixed upstream | Ben's `5fa281b8` |
-| Home not a repeatable pose | Home is an XYZ target, not joint angles | 19 mm from the all-zero pose |
-| Collisions: some caught, some not | Overload flag only fires at high load | Two real stops at Inspection; J5 stall at -44° at only 19% load went unnoticed |
+| "Timed out before reaching waypoint N" with the arm a few mm short | XYZ arrival test is tighter than servo sag | Home reached to 7.9 mm and timed out at 5 mm (2026-11-04) |
+| "A linear path is already running" on the next move | The bridge acknowledges `executeLinearMove` at once and runs the path in the background, so a caller that treats the acknowledgement as "done" starts the next move early | Seen 2026-11-11 from the Program tab (fixed there by waiting the path duration); the backend's own route legs can hit it too |
+| Servo overload trips on the descent to Inspection (3 on 2026-11-11: J2 12:56:50, J5 12:57:19, J5 13:14:36), arm then drops for 3 s until auto-restart | The taught Inspection point needs J2 at -89.5 deg against a -90 deg limit, and the tool-down path has a +21 deg J3 jump about four steps in; speeds of 500 to 700 mm/s were in use | Offline replay with Ben's own kinematics: Inspection (above) joints (-3, -37, 33, -2, 10, 0), Inspection (-4, -89, 34, 0, 55, 0); position-only paths stay smooth (about 2 deg per step). Not yet measured on the arm |
+| J5 lags and moves slowly during a move | Last moving joint in each batch; 90 ms or more of bus pauses per waypoint against a 33 to 40 ms interval (ask 1) | From the code; not yet measured on the arm |
+| Joints reaching targets unevenly during linear moves | Mostly fixed by Ben's `5fa281b8`; the sequential writes inside the batch remain | Ask 1 |
+| Home not a repeatable pose | The `/home` endpoint is an XYZ target, not joint angles | 19 mm from the all-zero pose (2026-11-04) |
+| A 22 mm lift never completes | Servos on factory P with no I term do not act on a small error against gravity | J3 +1 to +4 deg commands: no movement (measured before the 2026-11-04 protection changes; not re-tested) |
+| Collisions: some caught, some not | Overload flag only fires at high load | A J5 stall at -44 deg at only 19% load went unnoticed (2026-11-04) |
 
 ## 8. Suggested order to converge on Ben's code
 
 One change at a time, each tested on the arm before the next.
 
-1. **Update the bridge to upstream `main`.** Copy his folder over, re-apply patches 1 to 3 (and 4 if
-   wanted). This brings the batched linear moves.
-2. **Replace XYZ-tolerance arrival with the guide's `isMoving` check**, keeping a generous timeout.
-3. **Send `setAcceleration` 30 on connect** and retest speeds.
-4. **Done in part:** the control password is set and overload 40% / protective 10% are applied.
-   Still to do: P=20, I=2, protection time 500 ms and protection current 650 mA, then re-read the
-   registers to confirm.
-5. **Home as the all-zero joint pose**, reached with a joint-space move. Store joint angles beside
-   XYZ for each taught point and drive to those for the final approach.
-6. **Ask Ben about J5** (-5° in his URDF against about -44° measured here) and, if his answer is
-   "different zero", adopt his number in the URDF.
-7. Decide whether to keep tool direction, locked joints, the Protection tab and the extra route
-   options, or remove them.
+1. **Done:** bridge on Ben's `main`, our solver changes removed, patches re-applied.
+2. **Pull his two newer commits** (`52c1674`, `503a43c`), then flash the end-tool firmware if the gripper behaviour should follow.
+3. **Fix the Inspection point and speed first** (it is causing real trips): re-teach Inspection so J2 stays at least 10 deg from -90, or turn tool-down off for those moves, and run at about 100 mm/s or less until the bridge changes below.
+4. **Bridge: write the six joints in one sync-write packet and stretch the waypoint time so no joint exceeds a safe speed.** Raise it with Ben first (ask 1 and 2); it touches `robotArmST3215.js`, which is identical to his today.
+5. **Replace XYZ-tolerance arrival on route legs with the guide's `isMoving` check**, keeping a generous timeout.
+6. **Send `setAcceleration` 30 on connect** and retest speeds.
+7. **Finish the servo profile:** P=20, I=2, protection time 500 ms, protection current 650 mA, then re-read the registers (and settle whether overload is 40% or 80%).
+8. **Make `/api/robot-arm/home` the all-zero joint pose**, and store joint angles beside XYZ for each taught point.
+9. Decide whether to keep tool direction, the Protection tab, the auto-restart and the extra route options, or remove them.
 
 ## 9. Open questions for Ben
 
-- Is J5's lower limit of -5° physical, or only conservative? Our arm moves to about -44°.
-- Is the commissioning profile (P=20, I=2, overload 40%, protective 10%, 500 ms, 650 mA) the intended
-  setting for every joint? (Overload and protective are already applied here.) Is "Position correction" (80 steps in the table) per joint?
+- Would he take a sync-write batch (or tell us why the per-joint speed-then-position writes are needed)?
+- Should the waypoint time stretch so no joint exceeds a safe speed, instead of capping each joint at 3,400 steps/s on its own?
+- Is the commissioning profile (P=20, I=2, overload 40%, protective 10%, 500 ms, 650 mA) the intended setting for every joint? Is "Position correction" (80 steps in the table) per joint?
 - Which pendant call sets acceleration 30 on connect, and is 30 right for this arm with a gripper fitted?
-- Would he take the collision-stop patch?
+- Would he take the collision-stop patch, and what should the arm do after one: hold, or drop?
+- With the exact tool-down solver, what should happen when the point is reachable but needs a joint within a degree of its limit?
 
-## 10. What this comparison did not cover
+## 10. What this comparison did and did not cover
 
-Ben's `electron-app/` and anything outside `raspberry-pi-control-st3215/`. The Standalone Server
-Guide comes from the pristine mirror at `013a1a9`; the upstream guide has since changed in two places
-(control and password wording). Claims about what the pendant does come from the guide text; I have not
-read the pendant code.
+**Method (2026-11-11).** Cloned `BenMatrixTSL/RobotArmv3` at `5ef0f4f` into a scratch folder and diffed `raspberry-pi-control-st3215/`
+against `app/robotarmv3-pi-service/` and against our pristine mirror, ignoring line endings (lines added and removed per file).
+Counted upstream commits with `git log bb4035c..HEAD`. Compared every tracked code file under `app/` with the Pi by hash.
+Read the Pi's journal for the collision times. Replayed the Inspection descent offline by loading `kinematics.urdf` and
+`kinematicsService.js` (tool id 2, 105 mm servo tool) in Node; nothing was sent to the arm.
+
+**Not covered.** Ben's `electron-app/` (the pendant) and anything outside `raspberry-pi-control-st3215/`; his `End Tool API ESP32` firmware
+against ours; the servo registers (not re-read for this revision); whether the end-tool firmware version matches his minor 4 or 5.
+The Standalone Server Guide text comes from the pristine mirror at `bb4035c`, which is two commits behind his `main` (it differs in three
+doc files). Claims about what the pendant does come from the guide text; I have not read the pendant code. The bus-timing and J5 findings
+are from reading the code and a model, not measurements.
