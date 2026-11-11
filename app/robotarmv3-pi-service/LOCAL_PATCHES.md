@@ -65,3 +65,20 @@ to reach the taught angle after the last leg. Search for `endJoint6`. Re-apply a
 
 - 2026-11-04: J5 minimum angle limit (register 0x09) set from -5 deg to -60 deg (raw 1365) to match Ben's URDF (`2d7fdb1`). The servo's own limit had stayed at -5 deg, so J5 stopped there and every move needing more wrist travel timed out short. After the fix all seven taught positions were reached within 1 to 10 mm.
 - 2026-11-04: overload torque (0x24) 80% on J2, J3, J5 (J1 and J4 also read 80, J6 40); protective torque 10%; protection time raw 50.
+
+## Joint speeds in linear paths, and the one-packet servo write (2026-11-11)
+
+Found by recording the bridge's status stream on the arm during Cycle All (see `docs/FOR_BEN_linear-path-speed-fix.md`):
+on the descent to Inspection the big joint (J2) arrived in 0.5 s while J5 and J3 crawled at 100 to 350 steps/s for
+2 s more, and the tip dropped about 170 mm and swung 107 mm off the straight line. Four changes:
+
+| File | Change |
+|---|---|
+| `robotArmST3215.js` `moveToAngle` | Goal position, goal time and goal speed (registers 42 to 47) are written in **one packet** (as Feetech's `WritePosEx` does) instead of a speed write, a 15 ms pause and a position write. The old code swallowed speed-write errors; now a failed write is an error, and `currentSpeed` is only recorded after the servo acknowledges. |
+| `servoWorker.js` `moveJointsBatch` | The worker keeps only the newest waypoint when the bus is behind, but the speed it was sent assumed a one-step move. Speed is now worked out here from the distance to the goal **last written** and the real time since the last delivery. The first-waypoint flag survives coalescing. Nothing is written while a collision is latched. Per-path counters are logged: `[LINEAR] path done: N of M waypoints delivered, K skipped by the bus, batch avg/max ms, write failures`. |
+| `servoWorker.js` `settleLinearPath` | After the last waypoint the present angle of each joint is read and the final goal is rewritten with speeds that bring **all joints home together** (at most `LINEAR_SETTLE_DEG_PER_SEC`, default 60 deg/s), instead of each joint finishing at the speed of the path's last tiny step. Logged as `[LINEAR] settle: ...`. |
+| `server.js` `executeLinearMove` | Each waypoint gets its own delay so no joint is asked for more than `LINEAR_MAX_JOINT_DEG_PER_SEC` (default 110 deg/s, about the guide's 120 with margin). Only steps with a big joint jump are stretched. The `linearPathStarted` reply gains `durationMs` (the real planned time), `slowedSteps` and `peakJointDegPerSec`; `intervalMs` is unchanged. Waypoints now carry `seq`, `total`, `first`, `final`, `dtMs`, `prevAngles`. |
+| `linearPathTiming.js` (new) | The timing maths as pure functions, with `linearPathTiming.test.js` (run `node linearPathTiming.test.js`; no arm needed). |
+
+Both limits can be changed without editing code: set `LINEAR_MAX_JOINT_DEG_PER_SEC` / `LINEAR_SETTLE_DEG_PER_SEC` in the service environment.
+Re-apply after merging Ben's `server.js`, `servoWorker.js` and `robotArmST3215.js`. Not measured on the arm yet when this was written: see the test result in `docs/FOR_BEN_linear-path-speed-fix.md`.

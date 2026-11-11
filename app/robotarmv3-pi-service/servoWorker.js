@@ -188,6 +188,16 @@ let busWriteQueue        = [];
 let statusPollJointIndex = 0;
 const pendingImmediateMoves = {};
 const LINEAR_BATCH_KEY = 'linearBatch';
+
+// LOCAL PATCH (SF2): cadence-aware linear-path speeds and a coordinated finish. See linearPathTiming.js.
+const linearTiming = require('./linearPathTiming');
+const LINEAR_SPEED_MARGIN = 1.25;   // same margin the bridge always used
+const LINEAR_SETTLE_DEG_PER_SEC = Number(process.env.LINEAR_SETTLE_DEG_PER_SEC) || 60;
+const LINEAR_SETTLE_TOLERANCE_DEG = 1.5;
+// State for the path being streamed. lastGoal[j] is the goal most recently WRITTEN to joint j: the
+// next speed is worked out from the distance to that goal, not from the distance to the (possibly
+// skipped) previous waypoint.
+const linearBatch = { lastGoal: [], lastAt: 0, lastSeq: 0, delivered: 0, skipped: 0, failures: 0, sumMs: 0, maxMs: 0 };
 let immediateMoveDrainRunning = false;
 let workerShuttingDown  = false;
 let lastRescanTime      = 0;
@@ -803,6 +813,14 @@ function scheduleImmediateCommand(msg) {
     // A linear-path waypoint for all joints. Only the newest one matters: if
     // the bus fell behind, an older waypoint is skipped rather than sent late.
     if (msg.command === 'moveJointsBatch') {
+        // LOCAL PATCH (SF2): if the waypoint being replaced was the first of its path and had not
+        // been written yet, the new one inherits the "first" flag and start angles, otherwise the
+        // path's start state would be lost and the speeds worked out from a stale goal.
+        const replaced = pendingImmediateMoves[LINEAR_BATCH_KEY];
+        if (replaced && replaced.first && !msg.first) {
+            msg.first = true;
+            msg.prevAngles = replaced.prevAngles;
+        }
         pendingImmediateMoves[LINEAR_BATCH_KEY] = msg;
         drainImmediateMoveQueue();
         return;
@@ -843,6 +861,37 @@ async function waitForBusTickToFinish() {
     const waitStart = Date.now();
     while (busTickInProgress && Date.now() - waitStart < 2000) {
         await new Promise(r => setTimeout(r, 50));
+    }
+}
+
+// LOCAL PATCH (SF2): after the last waypoint of a linear path, read where each joint actually is and
+// re-write the final goal with speeds that bring every joint home together. Without this a joint
+// that fell behind finishes at the speed of the path's last, tiny step (seen on the arm: J5 crawling
+// the last 50 deg at 300 steps/s for 2 s after J2 had already arrived).
+async function settleLinearPath(finalMoves) {
+    try {
+        await new Promise(r => setTimeout(r, 120));          // let the last write start the servos
+        const joints = [];
+        for (const m of finalMoves) {
+            const idx = m.joint - 1;
+            const servo = (idx >= 0 && idx < servos.length) ? servos[idx] : null;
+            if (!servo) continue;
+            const present = await servo.getAngle();
+            if (typeof present !== 'number' || present === -1) continue;     // read failed: leave that joint alone
+            joints.push({ joint: m.joint, servo, goal: m.angle, remaining: Math.abs(m.angle - present) });
+        }
+        if (joints.length === 0) return;
+        const worst = Math.max(...joints.map(j => j.remaining));
+        if (worst <= LINEAR_SETTLE_TOLERANCE_DEG) return;                    // already there
+        const plan = linearTiming.settleSpeeds(joints.map(j => j.remaining), { settleDegPerSec: LINEAR_SETTLE_DEG_PER_SEC });
+        for (let i = 0; i < joints.length; i++) {
+            if (joints[i].remaining <= 0.5) continue;
+            await joints[i].servo.moveToAngle(joints[i].goal, plan.speeds[i]);
+        }
+        log(`[LINEAR] settle: furthest joint ${worst.toFixed(1)} deg from goal, finishing together in ${plan.seconds.toFixed(2)} s ` +
+            `(remaining deg ${joints.map(j => 'J' + j.joint + ':' + j.remaining.toFixed(1)).join(' ')})`);
+    } catch (error) {
+        log(`[LINEAR] settle failed: ${formatCommandError(error)}`, true);
     }
 }
 
@@ -1108,19 +1157,38 @@ async function handleBusCommand(clientId, data) {
         }
 
         case 'moveJointsBatch': {
-            // One waypoint of a server-side linear path: every joint's goal
-            // written back to back in a single bus slot. Unlike moveJoint this
-            // skips the per-joint status read-back and per-joint quiet gaps -
-            // the bus tick keeps polling status between waypoints - so all
-            // joints get their goals together and the tool tip stays on the
-            // planned line instead of joints updating one at a time.
+            // One waypoint of a server-side linear path: every joint's goal written back to back.
+            // LOCAL PATCH (SF2), see linearPathTiming.js:
+            //  - position, time and speed go in ONE packet per joint (moveToAngle);
+            //  - the speed is worked out here from the real distance to the goal last written and the
+            //    real time since the last delivery, because the bus can skip waypoints (only the newest
+            //    is kept) and the speed the bridge sent assumed a one-step move;
+            //  - on the last waypoint the joints are finished together (settle) instead of each one
+            //    crawling at the speed of the path's final tiny step;
+            //  - nothing is written while a collision is latched.
+            if (typeof collisionLatch !== 'undefined' && collisionLatch) return;   // SF2 collision patch; harmless without it
+            const batchStart = Date.now();
             const moves = Array.isArray(data.moves) ? data.moves : [];
+            if (data.first) {
+                linearBatch.lastGoal = [];
+                (Array.isArray(data.prevAngles) ? data.prevAngles : []).forEach((v, i) => { linearBatch.lastGoal[i + 1] = v; });
+                linearBatch.lastAt = batchStart - (data.dtMs || 33);
+                linearBatch.lastSeq = 0; linearBatch.delivered = 0; linearBatch.skipped = 0;
+                linearBatch.failures = 0; linearBatch.sumMs = 0; linearBatch.maxMs = 0;
+            }
+            if (typeof data.seq === 'number' && data.seq > linearBatch.lastSeq + 1) linearBatch.skipped += data.seq - linearBatch.lastSeq - 1;
+            if (typeof data.seq === 'number') linearBatch.lastSeq = data.seq;
+            // Time the servos have had/have to reach this goal: the planned step time, or longer if
+            // the bus delivered late.
+            const dtEff = Math.max(data.dtMs || 33, batchStart - linearBatch.lastAt);
+            linearBatch.lastAt = batchStart;
             for (const m of moves) {
                 const jointIndex = m.joint - 1;
                 if (jointIndex < 0 || jointIndex >= servos.length) continue;
                 const servo = await resolveServoForJoint(jointIndex, m.joint);
                 if (!servo) continue;
-                const moveSpeed = (typeof m.speed === 'number' && !isNaN(m.speed) && m.speed >= 0) ? m.speed : 1500;
+                const from = (typeof linearBatch.lastGoal[m.joint] === 'number') ? linearBatch.lastGoal[m.joint] : m.angle;
+                const moveSpeed = linearTiming.jointSpeedStepsPerSec(m.angle - from, dtEff, LINEAR_SPEED_MARGIN);
                 try {
                     if (!servoTorqueEnabled[jointIndex]) {
                         await servo.startServo();
@@ -1128,11 +1196,21 @@ async function handleBusCommand(clientId, data) {
                         cachedTorqueEnabled = null;
                     }
                     await servo.moveToAngle(m.angle, moveSpeed);
+                    linearBatch.lastGoal[m.joint] = m.angle;
                     diag.busMovesCompleted++;
                 } catch (error) {
+                    linearBatch.failures++;
                     log(`[LINEAR] joint=${m.joint} FAILED: ${formatCommandError(error)}`, true);
                     reply({ type: 'error', message: `Failed to move joint ${m.joint}: ${formatCommandError(error)}`, servoFault: !!(error && error.isOverload), joint: m.joint });
                 }
+            }
+            const batchMs = Date.now() - batchStart;
+            linearBatch.delivered++; linearBatch.sumMs += batchMs; linearBatch.maxMs = Math.max(linearBatch.maxMs, batchMs);
+
+            if (data.final) {
+                await settleLinearPath(moves);
+                log(`[LINEAR] path done: ${linearBatch.delivered} of ${data.total || '?'} waypoints delivered, ${linearBatch.skipped} skipped by the bus, ` +
+                    `batch avg ${linearBatch.delivered ? Math.round(linearBatch.sumMs / linearBatch.delivered) : 0} ms / max ${linearBatch.maxMs} ms, ${linearBatch.failures} write failures`);
             }
             return;
         }

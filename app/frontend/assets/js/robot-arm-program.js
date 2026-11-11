@@ -506,9 +506,9 @@
   // block doesn't start while the bridge still has a path running.
   async function waitForLinearMove(d) {
     var r = (d && d.bridge_response) || {};
-    var ms = (Number(r.totalSteps) || 0) * (Number(r.intervalMs) || 0);
+    var ms = Number(r.durationMs) || ((Number(r.totalSteps) || 0) * (Number(r.intervalMs) || 0));   // durationMs: real planned time (bridge slows steps with big joint jumps)
     if (!(ms > 0)) { log('Move reply had no duration — waiting 3 s', 'warn'); ms = 3000; }
-    await sleep(ms + 700);
+    await sleep(ms + 2000);   // +2 s: the bridge finishes the last goal with a coordinated settle
   }
 
   // Retries a block the bridge refuses only because the previous path is still finishing

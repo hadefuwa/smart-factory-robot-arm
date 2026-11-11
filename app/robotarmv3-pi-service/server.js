@@ -18,6 +18,11 @@ const crypto      = require('crypto');
 const { exec, execFile, fork } = require('child_process');
 const { promisify } = require('util');
 const { robotKinematics } = require('./kinematicsService');
+// LOCAL PATCH (SF2): per-waypoint timing so no joint is asked for more than it can do (linearPathTiming.js).
+const linearTiming = require('./linearPathTiming');
+// Fastest any joint may be asked to move during a linear path. Steps that would need more are stretched.
+// About the 120 deg/s the Standalone Server Guide suggests, with margin for the 1.25 speed margin below.
+const LINEAR_MAX_JOINT_DEG_PER_SEC = Number(process.env.LINEAR_MAX_JOINT_DEG_PER_SEC) || 110;
 const ledController = require('./ledController');
 const execFileAsync = promisify(execFile);
 
@@ -1046,12 +1051,18 @@ async function handleCommand(ws, data) {
                     }
                 }
 
+                // LOCAL PATCH (SF2): stretch only the waypoints whose joint jump would exceed
+                // LINEAR_MAX_JOINT_DEG_PER_SEC (after J6 has been folded into the steps above).
+                const timing = linearTiming.planWaypointTiming(startAngles, steps, intervalMs, { maxJointDegPerSec: LINEAR_MAX_JOINT_DEG_PER_SEC });
+
                 linearPathRunning  = true;
                 linearPathClientWs = ws;
                 updateLed();
 
-                // Acknowledge immediately — client can display progress
-                sendResponse({ type: 'linearPathStarted', totalSteps: steps.length, totalDistanceMm, intervalMs, requestId });
+                // Acknowledge immediately — client can display progress.
+                // durationMs is the real planned time (sum of the per-waypoint delays); intervalMs is the
+                // nominal one, kept for existing clients.
+                sendResponse({ type: 'linearPathStarted', totalSteps: steps.length, totalDistanceMm, intervalMs, durationMs: timing.totalMs, slowedSteps: timing.slowedSteps, peakJointDegPerSec: Math.round(timing.peakJointDegPerSec), requestId });
 
                 // Execute asynchronously so stop commands can be processed between steps
                 (async () => {
@@ -1068,15 +1079,20 @@ async function handleCommand(ws, data) {
                     // ramp, so lag does not build up differently per joint.
                     const SPEED_MARGIN = 1.25;
                     const startedAt = Date.now();
+                    const pathStartAngles = startAngles;
+                    let dueAt = startedAt;
 
                     for (let i = 0; i < steps.length; i++) {
                         if (!linearPathRunning) break;
 
                         const angles = steps[i];
+                        const stepMs = timing.dtMs[i];
                         const moves = [];
                         for (let j = 0; j < angles.length; j++) {
                             const travel = Math.abs(angles[j] - (prevAngles[j] || 0));
-                            const spd = Math.max(50, Math.round(SPEED_MARGIN * travel * stepsPerDeg / (intervalMs / 1000)));
+                            // Fallback speed for one step; the worker recomputes it from the real distance
+                            // to the goal it last wrote and the real time since (see servoWorker.js).
+                            const spd = Math.max(50, Math.round(SPEED_MARGIN * travel * stepsPerDeg / (stepMs / 1000)));
                             moves.push({ joint: j + 1, angle: angles[j], speed: spd });
                         }
                         if (servoWorker) {
@@ -1084,14 +1100,20 @@ async function handleCommand(ws, data) {
                                 type: 'immediateBusCommand',
                                 command: 'moveJointsBatch',
                                 moves: moves,
+                                seq: i + 1,
+                                total: steps.length,
+                                first: i === 0,
+                                final: i === steps.length - 1,
+                                dtMs: stepMs,
+                                prevAngles: i === 0 ? pathStartAngles : undefined,
                                 clientId: ws.clientId
                             });
                         }
                         prevAngles = angles;
-                        // Pace against the wall clock so timer drift does not
-                        // stretch the move.
-                        const due = startedAt + (i + 1) * intervalMs;
-                        await new Promise(resolve => setTimeout(resolve, Math.max(0, due - Date.now())));
+                        // Pace against the wall clock so timer drift does not stretch the move; each
+                        // waypoint has its own delay (longer where a joint has a big jump).
+                        dueAt += stepMs;
+                        await new Promise(resolve => setTimeout(resolve, Math.max(0, dueAt - Date.now())));
                     }
 
                     linearPathRunning  = false;

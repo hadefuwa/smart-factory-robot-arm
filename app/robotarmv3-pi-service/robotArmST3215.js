@@ -47,6 +47,7 @@ const STS_TORQUE_ENABLE = 40;
 const STS_ACC = 41;
 const STS_GOAL_POSITION_L = 42;
 const STS_GOAL_POSITION_H = 43;
+const STS_GOAL_TIME_L = 44;      // LOCAL PATCH (SF2): goal time, written together with position and speed (registers 42-47)
 const STS_GOAL_SPEED_L = 46;
 const STS_GOAL_SPEED_H = 47;
 const STS_PRESENT_POSITION_L = 56;
@@ -1202,33 +1203,29 @@ class ServoController {
         try {
             // Use provided speed, or the current stored speed
             // Check explicitly for null/undefined, but allow 0 as a valid speed value
-            const speedToUse = (speed !== null && speed !== undefined) ? speed : this.currentSpeed;
-            
-            // Always write the speed register before the position command.
-            // Skipping when speedToUse === currentSpeed was an optimisation, but it
-            // caused intermittent "too slow" moves: if a previous speed write failed
-            // silently (ack timeout — the catch in setSpeed swallows it), currentSpeed
-            // tracks the intended value while the servo still holds the old value.
-            // The next call with the same intended speed then skips the write, so the
-            // servo runs at the stale speed.  Always writing costs one extra bus write
-            // (~7 ms) per joint per move — acceptable.
-            try {
-                await this.setSpeed(speedToUse);
-            } catch (_) {
-                // Ack lost; servo very likely received the write anyway — continue.
-            }
-            await new Promise((resolve) => setTimeout(resolve, BUS_GAP_BETWEEN_WRITES_MS));
-            
-            // Don't read position before move - it can cause response matching issues
-            // Just proceed with the move
-            if (DEBUG) console.log(`Servo ${this.servoId}: Moving to angle ${angleDegrees}° (position ${position}) at speed ${speedToUse} step/s`);
+            let speedToUse = (speed !== null && speed !== undefined) ? speed : this.currentSpeed;
+            if (!(speedToUse >= 0)) speedToUse = 0;
+            if (speedToUse > MAX_SPEED) speedToUse = MAX_SPEED;
+            speedToUse = Math.round(speedToUse);
 
+            // LOCAL PATCH (SF2): goal position, goal time and goal speed are the contiguous
+            // registers 42-47. Write them in ONE packet, as the Feetech reference WritePosEx
+            // does, instead of a speed write, a 15 ms pause and a separate position write.
+            //  - the speed and the position now take effect together, never one without the other;
+            //  - a lost acknowledgement is an error for both, not silently ignored for the speed
+            //    (the old code swallowed speed-write errors, so a joint could keep a stale speed
+            //    while its position was always updated: the "intermittent too slow moves");
+            //  - one bus transaction per joint instead of two plus a pause.
+            // Goal time 0 = "use the speed". Acceleration (register 41) is left as configured.
             const data = [
-                this.stsLobyte(position),   // Low byte first
-                this.stsHibyte(position)    // High byte second
+                this.stsLobyte(position), this.stsHibyte(position),   // 42-43 goal position
+                0, 0,                                                  // 44-45 goal time (0 = use speed)
+                this.stsLobyte(speedToUse), this.stsHibyte(speedToUse) // 46-47 goal speed
             ];
+            if (DEBUG) console.log(`Servo ${this.servoId}: Moving to angle ${angleDegrees}° (position ${position}) at speed ${speedToUse} step/s`);
             await this.writeData(STS_GOAL_POSITION_L, data);
-            if (DEBUG) console.log(`Servo ${this.servoId}: Position command sent (bytes: 0x${data[0].toString(16).padStart(2,'0')} 0x${data[1].toString(16).padStart(2,'0')})`);
+            // Only record the speed once the servo has acknowledged it.
+            this.currentSpeed = speedToUse;
         } catch (error) {
             this.logServoCommandError('move to angle', error);
             throw error;
