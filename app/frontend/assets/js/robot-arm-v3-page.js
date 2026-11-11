@@ -831,6 +831,61 @@
     }
   }
 
+  // ── XYZ jog: step the tip by a fixed distance from where it is now ──
+  var JOG_STEPS = [-25, -10, -5, 5, 10, 25];
+  var jogBusy = false;
+  function initJog() {
+    var rows = el('jogRows');
+    if (!rows) return;
+    rows.innerHTML = ['X', 'Y', 'Z'].map(function (axis) {
+      return '<div style="display:flex;align-items:center;gap:0.35rem;margin-bottom:0.4rem">' +
+        '<b style="width:1.2rem">' + axis + '</b>' +
+        JOG_STEPS.map(function (s) {
+          return '<button class="ra-btn ra-btn-ghost ra-btn-sm jog-btn" data-axis="' + axis.toLowerCase() + '" data-step="' + s +
+            '" style="min-width:3.4rem" disabled>' + (s > 0 ? '+' : '−') + Math.abs(s) + '</button>';
+        }).join('') + '<span style="font-size:0.75rem;color:var(--text-muted)">mm</span></div>';
+    }).join('');
+    rows.addEventListener('click', function (ev) {
+      var b = ev.target.closest('.jog-btn');
+      if (b && !b.disabled) jogXYZ(b.dataset.axis, Number(b.dataset.step));
+    });
+    var mv = el('moveXYZBtn');
+    setJogEnabled(!!mv && !mv.disabled);   // follow Manual Override if it is already on
+  }
+  function setJogEnabled(enabled) {
+    document.querySelectorAll('.jog-btn').forEach(function (b) { b.disabled = !enabled; });
+  }
+  async function jogXYZ(axis, step) {
+    var msgEl = el('jogMsg');
+    function say(t, bad) { if (msgEl) { msgEl.textContent = t; msgEl.style.color = bad ? 'var(--status-danger)' : 'var(--status-success)'; } }
+    if (jogBusy) { say('Wait for the current jog to finish', true); return; }
+    if (!latestXyz) { say('No position reading yet', true); return; }
+    var target = { x: latestXyz.x, y: latestXyz.y, z: latestXyz.z };
+    target[axis] += step;
+    var speed = Number((el('xyzSpeed') && el('xyzSpeed').value) || getSharedSpeed());
+    jogBusy = true;
+    setJogEnabled(false);
+    say('Jogging ' + axis.toUpperCase() + ' ' + (step > 0 ? '+' : '') + step + ' mm…');
+    showStallAlert(false);
+    logEvent('info', 'jog ' + axis.toUpperCase() + ' ' + step + ' mm → X=' + target.x.toFixed(1) + ' Y=' + target.y.toFixed(1) + ' Z=' + target.z.toFixed(1));
+    try {
+      var data = await apiRequest('/api/robot-arm/move-xyz', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ x: target.x, y: target.y, z: target.z, speed: speed })
+      });
+      var resp = data.bridge_response || {};
+      if (data.stalled || resp.type === 'stall') { showStallAlert(true); say(resp.message || 'Stall detected — motors stopped', true); }
+      else if (data.success) say('Done: ' + axis.toUpperCase() + ' ' + (step > 0 ? '+' : '') + step + ' mm');
+      else say(resp.message || 'Jog failed (target may be out of reach)', true);
+    } catch (e) {
+      say('Error: ' + e.message, true);
+    } finally {
+      jogBusy = false;
+      var ov = el('moveXYZBtn');
+      setJogEnabled(!!ov && !ov.disabled);
+    }
+  }
+
   function renderCurrentXYZ(xyz) {
     function setVal(id, v) {
       var e = el(id);
@@ -1380,6 +1435,7 @@
         if (ctrl) ctrl.disabled = !enabled;
       });
     }
+    if (!jogBusy) setJogEnabled(enabled);
     var lock = el('manualMoveLock');
     if (lock) lock.style.display = enabled ? 'none' : '';
     applyTaughtButtonState(!!taughtPollTimer);
@@ -3453,6 +3509,7 @@
     loadTaughtPositions();
     loadFaultConfig();
     initFaultLog();
+    initJog();
     loadDimensionsConfig();
     setCommsPaused(false);
   }
