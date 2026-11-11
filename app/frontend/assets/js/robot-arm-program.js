@@ -36,6 +36,14 @@
       ],
       summary: function (p) { return 'X ' + p.x + '  Y ' + p.y + '  Z ' + p.z + '  @ ' + p.speed + ' mm/s'; }
     },
+    moveToPos: {
+      label: 'Move To Position', icon: 'pin_drop', cat: 'motion',
+      fields: [
+        { key: 'name', label: 'Position', type: 'select', def: 'pickup', options: function () { return positionOptions(); } },
+        { key: 'speed', label: 'Speed mm/s', def: 20, min: 1, max: 200, step: 1 }
+      ],
+      summary: function (p) { return 'Routed move to ' + positionLabel(p.name) + ' @ ' + p.speed + ' mm/s'; }
+    },
     moveJoint: {
       label: 'Move Joint', icon: 'rotate_right', cat: 'motion',
       fields: [
@@ -106,6 +114,25 @@
     return { open: 120, closed: 60 };
   }
 
+  // Predefined (taught) positions live on the Pi; the page's Positions tab edits them.
+  var POS_LABELS = {
+    home: 'Home', pickup_above: 'Pickup (above)', pickup: 'Pickup',
+    pallet_above: 'Pallet (above)', pallet: 'Pallet',
+    inspection_above: 'Inspection (above)', inspection: 'Inspection'
+  };
+  var positionNames = ['home', 'pickup_above', 'pickup', 'pallet_above', 'pallet', 'inspection_above', 'inspection'];
+
+  function positionLabel(n) { return POS_LABELS[n] || n; }
+  function positionOptions() {
+    return positionNames.map(function (n) { return { value: n, label: positionLabel(n) }; });
+  }
+
+  function loadPositions() {
+    return fetch('/api/robot-arm/taught-positions').then(function (r) { return r.json(); }).then(function (d) {
+      if (d && Array.isArray(d.order) && d.order.length) { positionNames = d.order.slice(); render(); }
+    }).catch(function () {});
+  }
+
   function defaults(type) {
     var p = {};
     BLOCKS[type].fields.forEach(function (f) { p[f.key] = f.def; });
@@ -170,7 +197,8 @@
       var b = makeBlock(raw.type, {});
       BLOCKS[raw.type].fields.forEach(function (f) {
         var v = raw.params && raw.params[f.key];
-        if (f.type === 'text') b.params[f.key] = String(v == null ? '' : v).slice(0, 200);
+        if (f.type === 'select') b.params[f.key] = String(v == null ? f.def : v).slice(0, 60);
+        else if (f.type === 'text') b.params[f.key] = String(v == null ? '' : v).slice(0, 200);
         else if (v !== undefined && isFinite(Number(v))) b.params[f.key] = Number(v);
       });
       if (b.children) b.children = sanitize(raw.children, depth + 1);
@@ -218,7 +246,13 @@
     h += '<span class="prog-name">' + d.label + '</span>';
     d.fields.forEach(function (f) {
       var v = b.params[f.key];
-      if (f.type === 'text') {
+      if (f.type === 'select') {
+        var opts = f.options();
+        if (!opts.some(function (o) { return o.value === v; })) opts = opts.concat([{ value: v, label: String(v) }]);
+        h += '<label class="prog-f"><span>' + f.label + '</span><select class="prog-in prog-in-select" data-id="' + b.id + '" data-key="' + f.key + '">' +
+          opts.map(function (o) { return '<option value="' + esc(o.value) + '"' + (o.value === v ? ' selected' : '') + '>' + esc(o.label) + '</option>'; }).join('') +
+          '</select></label>';
+      } else if (f.type === 'text') {
         h += '<input class="prog-in prog-in-text" data-id="' + b.id + '" data-key="' + f.key + '" type="text" maxlength="200" placeholder="note…" value="' + esc(v) + '">';
       } else {
         h += '<label class="prog-f"><span>' + f.label + '</span><input class="prog-in" data-id="' + b.id + '" data-key="' + f.key + '" type="number" value="' + esc(v) + '"' +
@@ -314,7 +348,7 @@
     cv.addEventListener('dragstart', function (e) {
       var blk = e.target.closest ? e.target.closest('.prog-block') : null;
       // Don't start a drag from inside an input (lets you select text).
-      if (!blk || (e.target.tagName === 'INPUT')) return;
+      if (!blk || (e.target.tagName === 'INPUT' || e.target.tagName === 'SELECT')) return;
       e.stopPropagation();
       dragInfo = { kind: 'move', id: Number(blk.getAttribute('data-id')) };
       e.dataTransfer.effectAllowed = 'move';
@@ -361,7 +395,7 @@
       var loc = locate(Number(inp.getAttribute('data-id')));
       if (!loc) return;
       var key = inp.getAttribute('data-key');
-      if (inp.type === 'text') loc.block.params[key] = inp.value;
+      if (inp.type === 'text' || inp.tagName === 'SELECT') loc.block.params[key] = inp.value;
       else if (inp.value !== '' && isFinite(Number(inp.value))) loc.block.params[key] = Number(inp.value);
       save();
     });
@@ -450,6 +484,22 @@
       case 'moveTo':
         checkMove(await post('/api/robot-arm/move-xyz', { x: p.x, y: p.y, z: p.z, speed: p.speed }));
         break;
+      case 'moveToPos': {
+        if (positionNames.indexOf(p.name) < 0) throw new Error('Unknown position: ' + p.name);
+        await post('/api/robot-arm/goto-taught', { name: p.name, speed: p.speed });
+        var t0 = Date.now();
+        while (!stopRequested) {
+          await sleep(500);
+          var r = await fetch('/api/robot-arm/taught-positions').then(function (x) { return x.json(); });
+          var route = (r && r.route) || {};
+          if (!route.running) {
+            if (route.error) throw new Error(route.error);
+            break;
+          }
+          if (Date.now() - t0 > 180000) throw new Error('Move to ' + positionLabel(p.name) + ' timed out');
+        }
+        break;
+      }
       case 'moveJoint':
         await post('/api/robot-arm/move', { joint: p.joint, angle: p.angle });
         // moveJoint returns immediately — give the servo a moment to travel.
@@ -706,6 +756,7 @@
     if (!el('tab-program')) return;
     load();
     renderPalette();
+    loadPositions();
     render();
     bindCanvas();
     bindToolbar();
