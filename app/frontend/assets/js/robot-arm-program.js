@@ -630,7 +630,8 @@
       await runList(program);
       log(stopRequested ? 'Program stopped' : 'Program finished', stopRequested ? 'warn' : 'ok');
     } catch (e) {
-      log('Error: ' + e.message + ' — program halted', 'error');
+      // A move that was aborted by Stop throws; that is a stop, not an error.
+      log(stopRequested ? 'Program stopped' : 'Error: ' + e.message + ' — program halted', stopRequested ? 'warn' : 'error');
       try { await post('/api/robot-arm/stop'); } catch (_) {}
     } finally {
       setActive(null);
@@ -728,6 +729,15 @@
     });
     paintMode();
   }
+
+  // Called by the Stop buttons on the other tabs (Positions, Stop All): cancel the loop right now,
+  // synchronously, so no further block starts. The caller sends the arm stop and cuts torque itself.
+  window.sf2CancelProgram = function () {
+    if (!running) return false;
+    stopRequested = true;
+    log('Program cancelled by Stop', 'warn');
+    return true;
+  };
 
   async function stopProgram() {
     if (!running) return;

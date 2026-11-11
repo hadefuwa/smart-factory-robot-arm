@@ -1467,12 +1467,24 @@
     showMsg('Manual override OFF — PLC auto-move resumed');
   }
 
+  // Stop everything: cancel the Program tab loop, Cycle All and the gripper loop first (so nothing
+  // restarts the moment the arm halts), then stop the arm and switch torque off.
   async function stopAll() {
+    taughtCycleRunning = false;
+    gripLoopRunning = false;
+    var progWasRunning = false;
+    try { progWasRunning = !!(window.sf2CancelProgram && window.sf2CancelProgram()); } catch (_) {}
     try {
       await apiRequest('/api/robot-arm/stop', { method: 'POST' });
-      showMsg('Stop command sent');
     } catch (e) {
       showMsg('Stop error: ' + e.message, true);
+    }
+    try {
+      await cmd({ command: 'setTorqueAll', enabled: false });
+      logEvent('warn', 'Stop: all runs cancelled, torque OFF' + (progWasRunning ? ' (program loop cancelled)' : ''));
+      showMsg('Stopped: all runs cancelled, torque off');
+    } catch (e) {
+      showMsg('Stopped, but torque could not be turned off: ' + e.message, true);
     }
   }
 
