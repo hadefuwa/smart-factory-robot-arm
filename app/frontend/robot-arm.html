@@ -710,7 +710,7 @@
           <p class="prog-help">
             Drag blocks from the left into the program (or click a block to add it to the end). Drop blocks inside
             <strong>Repeat</strong> to loop them. Running pauses the PLC auto-move so the two don't fight over the arm; it resumes when the program ends or you press Stop.
-            Gripper and suction blocks drive the ESP32 end tool.
+            Gripper blocks drive the end-tool servo; their angles default to the calibration in the Gripper section.
           </p>
           <div class="prog-layout">
             <div class="prog-palette" id="progPalette"></div>
@@ -1508,6 +1508,6 @@
 
   <script src="/assets/js/app-shell.js"></script>
   <script src="/assets/js/robot-arm-v3-page.js"></script>
-  <script src="/assets/js/robot-arm-program.js?v=2"></script>
+  <script src="/assets/js/robot-arm-program.js?v=3"></script>
 </body>
 </html>

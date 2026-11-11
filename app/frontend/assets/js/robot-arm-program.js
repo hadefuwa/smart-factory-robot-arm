@@ -46,23 +46,13 @@
     },
     gripperOpen: {
       label: 'Gripper Open', icon: 'back_hand', cat: 'tool',
-      fields: [{ key: 'angle', label: 'Open angle °', def: 0, min: 0, max: 180, step: 1 }],
+      fields: [{ key: 'angle', label: 'Open angle °', defFn: function () { return gripCal().open; }, min: 0, max: 180, step: 1 }],
       summary: function (p) { return 'End-tool servo → ' + p.angle + '°'; }
     },
     gripperClose: {
       label: 'Gripper Close', icon: 'pan_tool', cat: 'tool',
-      fields: [{ key: 'angle', label: 'Closed angle °', def: 90, min: 0, max: 180, step: 1 }],
+      fields: [{ key: 'angle', label: 'Closed angle °', defFn: function () { return gripCal().closed; }, min: 0, max: 180, step: 1 }],
       summary: function (p) { return 'End-tool servo → ' + p.angle + '°'; }
-    },
-    suctionOn: {
-      label: 'Suction On', icon: 'air', cat: 'tool',
-      fields: [{ key: 'duty', label: 'PWM duty 0–255', def: 255, min: 0, max: 255, step: 1 }],
-      summary: function (p) { return 'End-tool PWM1 = ' + p.duty; }
-    },
-    suctionOff: {
-      label: 'Suction Off', icon: 'air', cat: 'tool',
-      fields: [],
-      summary: function () { return 'End-tool PWM1 = 0'; }
     },
     wait: {
       label: 'Wait', icon: 'timer', cat: 'flow',
@@ -103,9 +93,18 @@
 
   function el(id) { return document.getElementById(id); }
 
+  // Open/closed angles saved by the Gripper section of this page (same key it uses).
+  function gripCal() {
+    try {
+      var c = JSON.parse(localStorage.getItem('sf2.gripper') || 'null');
+      if (c && isFinite(c.open) && isFinite(c.closed)) return { open: Number(c.open), closed: Number(c.closed) };
+    } catch (_) {}
+    return { open: 120, closed: 60 };
+  }
+
   function defaults(type) {
     var p = {};
-    BLOCKS[type].fields.forEach(function (f) { p[f.key] = f.def; });
+    BLOCKS[type].fields.forEach(function (f) { p[f.key] = f.defFn ? f.defFn() : f.def; });
     return p;
   }
 
@@ -454,15 +453,8 @@
         break;
       case 'gripperOpen':
       case 'gripperClose':
-        await toolCmd({ command: 'toolSetServoEnabled', enabled: true });
-        await toolCmd({ command: 'toolSetServoAngle', angle: p.angle });
-        await sleep(500);
-        break;
-      case 'suctionOn':
-        await toolCmd({ command: 'toolSetPwm', pwm1Duty: p.duty, pwm2Duty: 0, enable1: true, enable2: false });
-        break;
-      case 'suctionOff':
-        await toolCmd({ command: 'toolSetPwm', pwm1Duty: 0, pwm2Duty: 0, enable1: false, enable2: false });
+        await toolCmd({ command: 'toolSetServoEnabledAndAngle', angle: Math.round(p.angle) });
+        await sleep(600);
         break;
       case 'wait':
         await sleep(p.seconds * 1000);
@@ -534,8 +526,6 @@
       try { await post('/api/robot-arm/stop'); } catch (_) {}
     } finally {
       setActive(null);
-      // Don't leave the suction running after a halted program.
-      try { await toolCmd({ command: 'toolSetPwm', pwm1Duty: 0, pwm2Duty: 0, enable1: false, enable2: false }); } catch (_) {}
       // The PLC stays paused until the operator switches back to PLC Auto.
       setRunUi(false);
     }
@@ -597,8 +587,9 @@
         mode = next;                       // set first so the countdown doesn't hand back to the PLC
         await api.enableOverride();
         api.setManualMoveEnabled(next === 'manual');
-        var tog = el('manualOverrideToggle');
-        if (tog) tog.checked = true;
+        ['manualOverrideToggle', 'manualOverrideToggle2'].forEach(function (id) {
+          var t = el(id); if (t) t.checked = true;
+        });
         startHeartbeat();
         gotoTab(next === 'manual' ? 'joint-control' : 'program');
       }
@@ -617,12 +608,15 @@
       b.addEventListener('click', function () { setMode(b.getAttribute('data-mode')); });
     });
     // The existing Manual Override switch on the Joint Control tab: keep the bar in step with it.
-    var tog = el('manualOverrideToggle');
-    if (tog) tog.addEventListener('change', function () {
-      if (running) return;
-      if (tog.checked && mode === 'plc') { mode = 'manual'; startHeartbeat(); }
-      else if (!tog.checked && mode !== 'plc') { mode = 'plc'; stopHeartbeat(); }
-      paintMode();
+    ['manualOverrideToggle', 'manualOverrideToggle2'].forEach(function (id) {
+      var tog = el(id);
+      if (!tog) return;
+      tog.addEventListener('change', function () {
+        if (running) return;
+        if (tog.checked && mode === 'plc') { mode = 'manual'; startHeartbeat(); }
+        else if (!tog.checked && mode !== 'plc') { mode = 'plc'; stopHeartbeat(); }
+        paintMode();
+      });
     });
     paintMode();
   }
@@ -669,10 +663,10 @@
       h('gripperOpen'),
       h('repeat', { times: 3 }, [
         h('moveTo', { x: 40, y: -100, z: 60, speed: 20 }),
-        h('suctionOn'),
+        h('gripperClose'),
         h('wait', { seconds: 1 }),
         h('moveTo', { x: 6.8, y: -99.1, z: 94.1, speed: 20 }),
-        h('suctionOff'),
+        h('gripperOpen'),
         h('wait', { seconds: 0.5 })
       ]),
       h('home')
