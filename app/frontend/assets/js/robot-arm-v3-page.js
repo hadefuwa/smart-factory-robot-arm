@@ -3117,7 +3117,25 @@
   var gripLoopRunning = false;
   var gripperCycleOnceFn = null;   // set by initGripper: open, hold, close, hold; resolves true if the gripper answered
 
+  function initJ6Speed() {
+    var slider = el('j6SpeedSlider'), label = el('j6SpeedLabel'), msg = el('j6SpeedMsg');
+    if (!slider) return;
+    slider.addEventListener('input', function () { label.textContent = slider.value; });
+    slider.addEventListener('change', function () {
+      msg.textContent = 'Saving…';
+      apiRequest('/api/robot-arm/j6-speed', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ deg_per_sec: Number(slider.value) })
+      }).then(function (r) { msg.textContent = 'Saved on the Pi: ' + r.deg_per_sec + ' °/s'; })
+        .catch(function (e) { msg.textContent = 'Not saved: ' + e.message; });
+    });
+    apiRequest('/api/robot-arm/j6-speed').then(function (r) {
+      slider.min = r.min; slider.max = r.max; slider.value = r.deg_per_sec; label.textContent = r.deg_per_sec;
+    }).catch(function () { label.textContent = '35'; msg.textContent = 'Could not read the saved speed'; });
+  }
+
   function initGripper() {
+    initJ6Speed();
     if (!el('gripSlider')) return;
     var closedIn = el('gripClosedAngle'), openIn = el('gripOpenAngle');
     try {

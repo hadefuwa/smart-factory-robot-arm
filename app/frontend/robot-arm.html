@@ -1136,6 +1136,17 @@
         <!-- ═══════════════════════════════════════════════════════ -->
         <div class="ra-panel" id="tab-gripper">
           <div class="ra-section">
+            <div class="ra-section-title">Gripper rotation speed (J6)</div>
+            <div style="max-width:560px">
+              <div style="display:flex;justify-content:space-between;font-size:0.85rem;margin-bottom:0.3rem">
+                <span>How fast the gripper turns to its taught angle: <strong><span id="j6SpeedLabel">--</span> °/s</strong></span>
+                <span style="color:var(--text-muted)" id="j6SpeedMsg"></span>
+              </div>
+              <input type="range" id="j6SpeedSlider" min="5" max="150" step="5" value="35" style="width:100%">
+              <div style="font-size:0.75rem;color:var(--text-muted);margin-top:0.3rem">Saved on the Pi when you let go. Applies to the next move, including Cycle All. A faster turn can trip J6's overload torque.</div>
+            </div>
+          </div>
+          <div class="ra-section">
             <div class="ra-section-title">Gripper (end-tool servo)</div>
             <div class="ctrl-row">
               <button class="ra-btn ra-btn-primary" id="gripOpenBtn"><i class="material-icons" style="font-size:16px">open_in_full</i> Open</button>

@@ -847,7 +847,7 @@ def _ik_and_move_to_xyz(x: float, y: float, z: float, speed_mm_per_sec: float,
         # Turn the gripper (J6) toward this angle during the path, not after it. The bridge
         # patch caps the turn at the same speed a stand-alone J6 move uses.
         payload['endJoint6'] = float(end_j6)
-        payload['joint6DegPerSec'] = J6_SPEED_STEPS_PER_SEC / 11.37
+        payload['joint6DegPerSec'] = _j6_deg_per_sec()
 
     response = send_robot_arm_command(payload)
     # executeLinearMove (unlike moveJoint/stopAll) does not auto-grant
@@ -3431,8 +3431,20 @@ def _go_home_joints(st: dict) -> None:
             raise RuntimeError('Home stopped {:.1f} deg short of joint zero'.format(worst))
 
 
-J6_SPEED_STEPS_PER_SEC = 400
+J6_STEPS_PER_DEG = 11.37            # ST3215: 4096 steps per turn
+J6_SPEED_DEFAULT_DEG_S = 35.0       # about 400 steps/s
+J6_SPEED_MIN_DEG_S = 5.0
+J6_SPEED_MAX_DEG_S = 150.0
 J6_TOL_DEG = 3.0
+
+
+def _j6_deg_per_sec() -> float:
+    """Gripper (J6) rotation speed, config robot_arm.j6_deg_per_sec (set on the Gripper tab)."""
+    try:
+        v = float((load_config().get('robot_arm') or {}).get('j6_deg_per_sec', J6_SPEED_DEFAULT_DEG_S))
+    except (TypeError, ValueError):
+        v = J6_SPEED_DEFAULT_DEG_S
+    return max(J6_SPEED_MIN_DEG_S, min(J6_SPEED_MAX_DEG_S, v))
 J6_TIMEOUT_S = 15.0
 
 
@@ -3446,7 +3458,7 @@ def _set_j6_and_wait(st: dict, angle: float) -> None:
         ws.settimeout(10)
         try:
             resp = send_robot_arm_command({'command': 'moveJoint', 'joint': 6, 'angle': float(angle),
-                                           'speed': J6_SPEED_STEPS_PER_SEC})
+                                           'speed': int(round(_j6_deg_per_sec() * J6_STEPS_PER_DEG))})
         finally:
             ws.settimeout(3)
     if resp.get('type') not in ('success', 'moving'):
@@ -3852,6 +3864,30 @@ def robot_arm_gripper_config():
         log_event('manual', 'gripper_config', 'Gripper calibration set: closed {}, open {} degrees'.format(closed, open_),
                   severity=SEVERITY_INFO, closed=closed, open=open_)
     return jsonify({'success': True, 'gripper': _gripper_config()})
+
+
+@app.route('/api/robot-arm/j6-speed', methods=['GET', 'POST'])
+def robot_arm_j6_speed():
+    """Read or set how fast the gripper (J6) rotates to a taught angle, in degrees per second.
+    Body: {deg_per_sec}. Saved on the Pi; takes effect on the next move."""
+    if request.method == 'POST':
+        data = request.get_json(silent=True) or {}
+        try:
+            value = float(data.get('deg_per_sec'))
+        except (TypeError, ValueError):
+            return jsonify({'success': False, 'error': 'deg_per_sec must be a number'}), 400
+        if not (J6_SPEED_MIN_DEG_S <= value <= J6_SPEED_MAX_DEG_S):
+            return jsonify({'success': False, 'error': 'deg_per_sec must be between {} and {}'.format(
+                J6_SPEED_MIN_DEG_S, J6_SPEED_MAX_DEG_S)}), 400
+        try:
+            _save_local_robot_arm_key('j6_deg_per_sec', value)
+        except Exception as e:
+            logger.error('Could not save J6 speed: %s', e)
+            return jsonify({'success': False, 'error': str(e)}), 500
+        log_event('manual', 'j6_speed', 'Gripper rotation speed set to {} deg/s'.format(value),
+                  severity=SEVERITY_INFO, deg_per_sec=value)
+    return jsonify({'success': True, 'deg_per_sec': _j6_deg_per_sec(),
+                    'min': J6_SPEED_MIN_DEG_S, 'max': J6_SPEED_MAX_DEG_S, 'default': J6_SPEED_DEFAULT_DEG_S})
 
 
 @app.route('/api/robot-arm/speed-limit', methods=['GET', 'POST'])
