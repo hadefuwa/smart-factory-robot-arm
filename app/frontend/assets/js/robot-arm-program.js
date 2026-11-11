@@ -655,21 +655,78 @@
     program: 'PLC paused — build and run sequences in the Program tab'
   };
 
-  // Which tabs each control mode shows (edit here to change). Anything not listed is hidden.
-  var ALL_VIEW = ['status', 'settings', 'dimensions', 'protection', 'graphs', 'faults', 'debug', 'commslog'];
-  var MODE_TABS = {
-    plc:     ALL_VIEW,                                                          // PLC drives the arm: monitoring and setup only
-    manual:  ['joint-control', 'positions', 'gripper'].concat(ALL_VIEW),        // hands-on tools
-    program: ['program', 'positions', 'gripper'].concat(ALL_VIEW)               // sequence builder
+  // The page's 12 tabs are merged into a few groups. Each group shows its member panels one under the other;
+  // the original tab buttons stay in the page (hidden) so their handlers keep working. Edit here to regroup.
+  var GROUPS = {
+    joints:    { label: 'Joint Control',       icon: 'tune',         members: ['joint-control'] },
+    program:   { label: 'Program',             icon: 'account_tree', members: ['program'] },
+    positions: { label: 'Positions & Gripper', icon: 'place',        members: ['positions', 'gripper'] },
+    status:    { label: 'Status',              icon: 'monitor_heart', members: ['status', 'graphs', 'faults'] },
+    setup:     { label: 'Setup',               icon: 'settings',     members: ['settings', 'dimensions', 'protection'] },
+    diag:      { label: 'Diagnostics',         icon: 'bug_report',   members: ['debug', 'commslog'] }
   };
+  var MODE_GROUPS = {                       // which groups each control mode shows, first one opens by default
+    plc:     ['status', 'setup', 'diag'],
+    manual:  ['joints', 'positions', 'status', 'setup', 'diag'],
+    program: ['program', 'positions', 'status', 'setup', 'diag']
+  };
+  var currentGroup = null;
+
+  function groupOfTab(tabName) {
+    for (var k in GROUPS) if (GROUPS[k].members.indexOf(tabName) >= 0) return k;
+    return null;
+  }
+
+  function openGroup(key) {
+    var g = GROUPS[key];
+    if (!g) return;
+    currentGroup = key;
+    // Click each member's (hidden) tab so its own on-open code runs, then show them all together.
+    g.members.forEach(function (m) {
+      var t = document.querySelector('.ra-tab[data-tab="' + m + '"]');
+      if (t) t.click();
+    });
+    g.members.forEach(function (m) {
+      var t = document.querySelector('.ra-tab[data-tab="' + m + '"]');
+      var p = el('tab-' + m);
+      if (t) t.classList.add('active');
+      if (p) {
+        p.classList.add('active');
+        p.classList.toggle('grouped', g.members.length > 1);
+        if (t) p.setAttribute('data-gtitle', (t.textContent || '').trim().replace(/^[a-z_]+\s+/, ''));
+      }
+    });
+    document.querySelectorAll('#raGroups .ra-gtab').forEach(function (b) {
+      b.classList.toggle('active', b.getAttribute('data-group') === key);
+    });
+  }
 
   function applyModeTabs() {
-    var show = MODE_TABS[mode] || ALL_VIEW;
-    document.querySelectorAll('.ra-tab').forEach(function (t) {
-      t.style.display = show.indexOf(t.getAttribute('data-tab')) >= 0 ? '' : 'none';
-    });
-    var active = document.querySelector('.ra-tab.active');
-    if (!active || active.style.display === 'none') gotoTab(show[0]);
+    var host = el('raGroups');
+    if (!host) {
+      var orig = el('raTabs');
+      if (!orig) return;
+      orig.style.display = 'none';
+      host = document.createElement('div');
+      host.className = 'ra-tabs';
+      host.id = 'raGroups';
+      orig.parentNode.insertBefore(host, orig);
+      var st = document.createElement('style');
+      st.textContent = '.ra-panel.grouped.active{margin-bottom:1.6rem;padding-bottom:1.2rem;border-bottom:1px solid var(--border)}' +
+        '.ra-panel.grouped.active:last-of-type{border-bottom:none}' +
+        '.ra-panel.grouped.active::before{content:attr(data-gtitle);display:block;font-size:0.8rem;font-weight:700;text-transform:uppercase;letter-spacing:0.08em;color:var(--text-muted);margin-bottom:0.8rem}';
+      document.head.appendChild(st);
+      host.addEventListener('click', function (ev) {
+        var b = ev.target.closest('.ra-gtab');
+        if (b) openGroup(b.getAttribute('data-group'));
+      });
+    }
+    var keys = MODE_GROUPS[mode] || MODE_GROUPS.plc;
+    host.innerHTML = keys.map(function (k) {
+      return '<button class="ra-tab ra-gtab" data-group="' + k + '"><i class="material-icons" style="font-size:16px">' +
+        GROUPS[k].icon + '</i> ' + GROUPS[k].label + '</button>';
+    }).join('');
+    if (keys.indexOf(currentGroup) >= 0) openGroup(currentGroup); else openGroup(keys[0]);
   }
   window.addEventListener('load', applyModeTabs);
 
@@ -695,8 +752,8 @@
   function stopHeartbeat() { if (heartbeat) { clearInterval(heartbeat); heartbeat = null; } }
 
   function gotoTab(name) {
-    var t = document.querySelector('.ra-tab[data-tab="' + name + '"]');
-    if (t) t.click();
+    var k = groupOfTab(name);
+    if (k && (MODE_GROUPS[mode] || []).indexOf(k) >= 0) openGroup(k);
   }
 
   async function setMode(next) {
