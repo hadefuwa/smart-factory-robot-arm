@@ -475,14 +475,42 @@
     }
   }
 
+  // The bridge answers a linear move with 'linearPathStarted' at once and then runs the path in
+  // the background, so the HTTP call returns long before the arm arrives. The reply carries the
+  // step count and interval, which gives the path's exact duration: wait that out so the next
+  // block doesn't start while the bridge still has a path running.
+  async function waitForLinearMove(d) {
+    var r = (d && d.bridge_response) || {};
+    var ms = (Number(r.totalSteps) || 0) * (Number(r.intervalMs) || 0);
+    if (!(ms > 0)) { log('Move reply had no duration — waiting 3 s', 'warn'); ms = 3000; }
+    await sleep(ms + 700);
+  }
+
+  // Retries a block the bridge refuses only because the previous path is still finishing
+  // (e.g. the Pi reports a routed move 'arrived' a few mm before its last path ends).
   async function execBlock(b) {
+    for (var attempt = 0; ; attempt++) {
+      try { return await execBlockOnce(b); }
+      catch (e) {
+        if (stopRequested || attempt >= 20 || !/already running/i.test(String(e && e.message))) throw e;
+        if (attempt === 0) log('Previous move still finishing — retrying…', 'warn');
+        await sleep(700);
+      }
+    }
+  }
+
+  async function execBlockOnce(b) {
     var p = b.params;
     switch (b.type) {
       case 'home':
-        checkMove(await post('/api/robot-arm/home', { speed: 20 }));
+        var homeResp = await post('/api/robot-arm/home', { speed: 20 });
+        checkMove(homeResp);
+        await waitForLinearMove(homeResp);
         break;
       case 'moveTo':
-        checkMove(await post('/api/robot-arm/move-xyz', { x: p.x, y: p.y, z: p.z, speed: p.speed }));
+        var moveResp = await post('/api/robot-arm/move-xyz', { x: p.x, y: p.y, z: p.z, speed: p.speed });
+        checkMove(moveResp);
+        await waitForLinearMove(moveResp);
         break;
       case 'moveToPos': {
         if (positionNames.indexOf(p.name) < 0) throw new Error('Unknown position: ' + p.name);
