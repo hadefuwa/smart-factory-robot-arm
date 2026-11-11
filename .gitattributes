@@ -6,3 +6,4 @@ scripts/power_diagnostics/* text eol=lf
 *.png binary
 *.jpg binary
 *.ico binary
+scripts/deploy-to-pi.sh text eol=lf

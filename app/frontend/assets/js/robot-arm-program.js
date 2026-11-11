@@ -46,13 +46,13 @@
     },
     gripperOpen: {
       label: 'Gripper Open', icon: 'back_hand', cat: 'tool',
-      fields: [{ key: 'angle', label: 'Open angle °', defFn: function () { return gripCal().open; }, min: 0, max: 180, step: 1 }],
-      summary: function (p) { return 'End-tool servo → ' + p.angle + '°'; }
+      fields: [],
+      summary: function () { return 'Open to the calibrated Open angle (Gripper section)'; }
     },
     gripperClose: {
       label: 'Gripper Close', icon: 'pan_tool', cat: 'tool',
-      fields: [{ key: 'angle', label: 'Closed angle °', defFn: function () { return gripCal().closed; }, min: 0, max: 180, step: 1 }],
-      summary: function (p) { return 'End-tool servo → ' + p.angle + '°'; }
+      fields: [],
+      summary: function () { return 'Close to the calibrated Closed angle (Gripper section)'; }
     },
     wait: {
       label: 'Wait', icon: 'timer', cat: 'flow',
@@ -93,18 +93,22 @@
 
   function el(id) { return document.getElementById(id); }
 
-  // Open/closed angles saved by the Gripper section of this page (same key it uses).
-  function gripCal() {
+  // Gripper calibration is saved on the Pi by the Gripper section of this page.
+  // Read it at run time so the blocks follow any recalibration.
+  async function getGripCal() {
     try {
-      var c = JSON.parse(localStorage.getItem('sf2.gripper') || 'null');
-      if (c && isFinite(c.open) && isFinite(c.closed)) return { open: Number(c.open), closed: Number(c.closed) };
+      var r = await fetch('/api/robot-arm/gripper-config');
+      var d = await r.json();
+      var g = d && d.gripper;
+      if (g && isFinite(g.open) && isFinite(g.closed)) return { open: Number(g.open), closed: Number(g.closed) };
     } catch (_) {}
+    log('Could not read gripper calibration — using defaults (open 120°, closed 60°)', 'warn');
     return { open: 120, closed: 60 };
   }
 
   function defaults(type) {
     var p = {};
-    BLOCKS[type].fields.forEach(function (f) { p[f.key] = f.defFn ? f.defFn() : f.def; });
+    BLOCKS[type].fields.forEach(function (f) { p[f.key] = f.def; });
     return p;
   }
 
@@ -453,7 +457,8 @@
         break;
       case 'gripperOpen':
       case 'gripperClose':
-        await toolCmd({ command: 'toolSetServoEnabledAndAngle', angle: Math.round(p.angle) });
+        var cal = await getGripCal();
+        await toolCmd({ command: 'toolSetServoEnabledAndAngle', angle: Math.round(b.type === 'gripperOpen' ? cal.open : cal.closed) });
         await sleep(600);
         break;
       case 'wait':

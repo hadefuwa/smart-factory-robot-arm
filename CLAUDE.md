@@ -107,11 +107,49 @@ Important blocks:
 
 ## Deployment workflow
 
-**Never SSH in and edit files directly on the Pi.** The correct workflow is:
+**Git is the source of truth. The Pi is a deployment target, never a place to edit.** Never SSH in and edit files on the Pi, and never `scp` a file that isn't committed. The Pi has no internet (`eth0` is the PLC network, `wlan0` is the hotspot), so `git pull` does not work there; code reaches it with `scripts/deploy-to-pi.sh`.
 
-1. Edit files on Windows
-2. Commit to git
-3. `scp` the changed files to the Pi and restart the affected service. **`git pull` does not work on the Pi** (no internet: `eth0` is the PLC network, `wlan0` is the hotspot). To keep the Pi's git history in sync, send a bundle instead (see "Syncing the Pi's git" below)
+### Standing rules (apply to every task that touches code)
+
+1. **Start from the current code.** Before editing anything: `git fetch origin` and confirm `main` contains `origin/main` (rebase if not). Then run the drift check below. A stale local checkout is how work gets lost: on 2026-11-11 a checkout was found three weeks behind `origin/main`, and the Pi was running ~2,500 lines of edits that existed in no commit.
+2. **Deploy straight to the Pi after every change** (standing instruction from the owner, 2026-11-11): edit on Windows, commit, then run `scripts/deploy-to-pi.sh`. Don't leave finished work undeployed and don't ask first. A backend or bridge change restarts that service, which briefly interrupts the production control loops; say so in the summary.
+3. **Never push to GitHub unless asked.** Committing locally is expected; pushing is the owner's call.
+4. **Never overwrite the Pi blindly.** The deploy script refuses if a file it would replace has changed on the Pi since the last deploy. If it reports DRIFT, do the snapshot procedure below. Do not use `--force`-style workarounds or plain `scp`.
+
+### Layout facts that have caused mistakes
+
+- The code lives in `app/` in git and at `/home/pi/sf2/app/` on the Pi. The old name was `pwa-dobot-plc` (renamed 2026-10-28); an old checkout or a leftover `pwa-dobot-plc/` folder is stale and must not be edited or deployed.
+- The Pi's `~/sf2` is a git checkout of `hadefuwa/smart-factory-robot-arm` that can't fetch. Its tracked files often show as modified only because of line endings or binary assets. Compare with `--ignore-cr-at-eol` before concluding anything.
+- `pi-deployed` is a **local git tag** meaning "the last commit whose `app/` text files are known to match the Pi". The deploy script moves it after a verified deploy. Check it with `git log --oneline pi-deployed..HEAD`.
+
+### Drift check (run at the start of a task, and whenever a deploy reports DRIFT)
+
+```bash
+# Files that differ on the Pi in real content (not just line endings). Expect none.
+ssh pi@192.168.7.5 'cd ~/sf2 && git diff --ignore-cr-at-eol --ignore-space-at-eol --numstat | awk "\$1!=\"-\" && (\$1+\$2)>0"; git status --short | grep "^??"'
+```
+
+If anything real is listed, it's work that was edited or deployed outside git. **Snapshot it into git before doing anything else:**
+
+```bash
+git fetch origin && git checkout -b pi-snapshot origin/main
+# copy each listed file down (scp -q pi@192.168.7.5:~/sf2/app/<path> app/<path>), then
+git add -A app && git commit -m "Snapshot of live Pi working tree (<date>), previously uncommitted"
+# verify every snapshotted file matches the Pi (tr -d '\r' < file | md5sum on both sides), then:
+git checkout main && git rebase pi-snapshot      # put your own work on top
+git tag -f pi-deployed pi-snapshot                # the Pi now equals the snapshot
+```
+
+Tell the owner that the Pi held uncommitted work, and what it was, so it can be reviewed and pushed deliberately.
+
+### Deploying
+
+```bash
+scripts/deploy-to-pi.sh --dry-run   # list files + drift check only
+scripts/deploy-to-pi.sh             # copy, restart what changed, verify, move the pi-deployed tag
+```
+
+It sends the committed (LF) version of every `app/` file changed since `pi-deployed`, restarts `smart-factory.service` for backend changes and `robotarmv3-pi.service` for bridge changes (frontend-only changes need no restart; the server sends no-cache headers, so hard-refresh the browser), then checks the Pi's files match and the web UI answers 200. After a deploy, say what was deployed and that it was verified. If the script can't run, report that instead of claiming success.
 
 The Pi has no internet access. File transfers use SCP over the local network. The Pi's hostname is `rpi` in most setups; the static IP `192.168.7.5` is the canonical fallback (use it when DNS / mDNS resolution is flaky).
 
@@ -410,10 +448,7 @@ $out = "$src\build\esp32.esp32.m5stack_poe_cam"
 ```
 
 ### Update backend config and restart
-```bash
-scp app/backend/config.json pi@192.168.7.5:/home/pi/sf2/app/backend/config.json
-ssh pi@192.168.7.5 'sudo systemctl restart smart-factory'
-```
+Edit `app/backend/config.json`, commit, run `scripts/deploy-to-pi.sh` (it restarts `smart-factory`). Runtime tuning from the web UI lands in `~/.sf2/config.local.json` on the Pi and survives deploys.
 
 ### Check camera is up
 ```bash
@@ -421,9 +456,7 @@ ssh pi@192.168.7.5 'curl -s http://192.168.7.6/status'
 ```
 
 ### Push frontend changes to Pi (no git pull available)
-```bash
-scp app/frontend/vision.html pi@192.168.7.5:/home/pi/sf2/app/frontend/
-```
+Commit, then `scripts/deploy-to-pi.sh` (see Deployment workflow). Don't `scp` single files by hand: it skips the drift check.
 
 ### Smoke-test the vision pipeline
 ```bash
