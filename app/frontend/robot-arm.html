@@ -266,6 +266,49 @@
     .plc-var-value.bool-false { color: var(--text-secondary); }
     .plc-var-value.offline { color: var(--text-muted); font-size: 0.9rem; }
 
+    /* ── Program tab ── */
+    .prog-toolbar { display:flex; align-items:center; gap:0.5rem; flex-wrap:wrap; margin-bottom:0.6rem; }
+    .prog-spacer { flex:1 1 auto; }
+    .prog-state { font-size:0.75rem; font-weight:700; padding:0.2rem 0.6rem; border-radius:999px; background:var(--bg-card); border:1px solid var(--border); color:var(--text-secondary); }
+    .prog-state.on { background:var(--status-success); color:#fff; border-color:transparent; }
+    .prog-count { font-size:0.75rem; color:var(--text-muted); }
+    .prog-help { font-size:0.78rem; color:var(--text-secondary); line-height:1.45; max-width:90ch; margin:0 0 0.8rem; }
+    .prog-layout { display:grid; grid-template-columns:200px minmax(0,1fr); gap:1rem; align-items:start; }
+    @media (max-width:760px) { .prog-layout { grid-template-columns:1fr; } }
+    .prog-palette { background:var(--bg-card); border:1px solid var(--border); border-radius:0.75rem; padding:0.7rem; position:sticky; top:0.5rem; }
+    .prog-pal-title { font-size:0.66rem; font-weight:700; text-transform:uppercase; letter-spacing:0.08em; color:var(--text-muted); margin:0.6rem 0 0.35rem; }
+    .prog-pal-title:first-child { margin-top:0; }
+    .prog-pal-item { display:flex; align-items:center; gap:0.45rem; padding:0.4rem 0.55rem; margin-bottom:0.3rem; border-radius:7px; cursor:grab; font-size:0.8rem; font-weight:600; color:var(--text-primary); background:var(--bg-input); border:1px solid var(--border-input); border-left-width:4px; user-select:none; }
+    .prog-pal-item:hover { filter:brightness(1.15); }
+    .prog-pal-item .material-icons { font-size:16px; }
+    .prog-canvas { background:var(--bg-card); border:1px dashed var(--border); border-radius:0.75rem; padding:0.7rem; min-height:16rem; }
+    .prog-canvas.locked .prog-mini, .prog-canvas.locked .prog-grip { visibility:hidden; }
+    .prog-list { display:flex; flex-direction:column; }
+    .prog-slot { height:6px; border-radius:4px; transition:height 0.1s, background 0.1s; }
+    .prog-slot.hot { height:22px; background:var(--accent-start); opacity:0.55; }
+    .prog-slot-end.empty { height:auto; min-height:3rem; display:flex; align-items:center; justify-content:center; font-size:0.8rem; color:var(--text-muted); border:1px dashed var(--border); }
+    .prog-slot-end.empty.hot { background:var(--accent-start); color:#fff; }
+    .prog-slot-end:not(.empty) { height:12px; }
+    .prog-slot-end:not(.empty).hot { height:22px; }
+    .prog-block { background:var(--bg-input); border:1px solid var(--border-input); border-left-width:5px; border-radius:8px; }
+    .prog-block.dragging { opacity:0.4; }
+    .prog-block.running { outline:2px solid var(--status-success); box-shadow:0 0 0 3px rgba(1,181,116,0.25); }
+    .prog-block-head { display:flex; align-items:center; gap:0.5rem; flex-wrap:wrap; padding:0.45rem 0.6rem; }
+    .prog-grip { cursor:grab; font-size:18px; color:var(--text-muted); }
+    .prog-ico { font-size:18px; }
+    .prog-name { font-weight:700; font-size:0.84rem; color:var(--text-primary); }
+    .prog-f { display:flex; align-items:center; gap:0.3rem; font-size:0.7rem; color:var(--text-secondary); }
+    .prog-in { width:76px; background:var(--bg-card); border:1px solid var(--border-input); border-radius:6px; color:var(--text-primary); padding:0.25rem 0.4rem; font-size:0.8rem; }
+    .prog-in-text { width:min(320px,100%); flex:1 1 160px; }
+    .prog-mini { border:none; background:transparent; color:var(--text-muted); cursor:pointer; padding:2px; border-radius:4px; display:flex; }
+    .prog-mini:hover { color:var(--text-primary); background:var(--bg-card); }
+    .prog-mini .material-icons { font-size:16px; }
+    .prog-children { margin:0 0.5rem 0.5rem 1.6rem; padding:0.4rem; border-left:2px solid var(--border); background:rgba(127,127,127,0.06); border-radius:6px; }
+    .cat-motion { border-left-color:#42a5f5; } .cat-motion .prog-ico { color:#42a5f5; }
+    .cat-tool   { border-left-color:#ffa726; } .cat-tool .prog-ico   { color:#ffa726; }
+    .cat-flow   { border-left-color:#ab47bc; } .cat-flow .prog-ico   { color:#ab47bc; }
+    .prog-log-error { color:var(--status-danger); } .prog-log-warn { color:#ffa726; } .prog-log-ok { color:var(--status-success); }
+
     /* ── Comms Log tab ── */
     .comms-toolbar { display:flex; align-items:flex-start; justify-content:space-between; flex-wrap:wrap; gap:0.6rem; margin-bottom:0.75rem; }
     .comms-table-wrap { overflow:auto; max-height:calc(100vh - 300px); min-height:200px; border:1px solid rgba(140,170,230,0.35); border-radius:0.5rem; background:rgba(8,16,30,0.6); box-shadow:inset 0 0 0 1px rgba(255,255,255,0.04); }
@@ -390,6 +433,9 @@
         <div class="ra-tabs" id="raTabs">
           <button class="ra-tab active" data-tab="joint-control">
             <i class="material-icons" style="font-size:16px">tune</i> Joint Control
+          </button>
+          <button class="ra-tab" data-tab="program">
+            <i class="material-icons" style="font-size:16px">account_tree</i> Program
           </button>
           <button class="ra-tab" data-tab="status">
             <i class="material-icons" style="font-size:16px">monitor_heart</i> Live Status
@@ -621,6 +667,40 @@
           </div>
 
           <div id="jointCtrlMsg" style="font-size:0.83rem;min-height:1.2em;color:var(--status-success)"></div>
+        </div>
+
+        <!-- ═══════════════════════════════════════════════════════ -->
+        <!-- TAB — Program (drag-and-drop sequence builder)          -->
+        <!-- ═══════════════════════════════════════════════════════ -->
+        <div class="ra-panel" id="tab-program">
+          <div class="prog-toolbar">
+            <button class="ra-btn ra-btn-primary ra-btn-sm" id="progRunBtn"><i class="material-icons" style="font-size:16px">play_arrow</i> Run</button>
+            <button class="ra-btn ra-btn-danger ra-btn-sm" id="progStopBtn" disabled><i class="material-icons" style="font-size:16px">stop</i> Stop</button>
+            <span class="prog-state" id="progState">Idle</span>
+            <span class="prog-count" id="progCount">0 blocks</span>
+            <span class="prog-spacer"></span>
+            <button class="ra-btn ra-btn-ghost ra-btn-sm" id="progExampleBtn">Load example</button>
+            <button class="ra-btn ra-btn-ghost ra-btn-sm" id="progImportBtn">Import</button>
+            <button class="ra-btn ra-btn-ghost ra-btn-sm" id="progExportBtn">Export</button>
+            <button class="ra-btn ra-btn-ghost ra-btn-sm" id="progClearBtn">Clear</button>
+            <input type="file" id="progImportFile" accept="application/json,.json" hidden>
+          </div>
+          <p class="prog-help">
+            Drag blocks from the left into the program (or click a block to add it to the end). Drop blocks inside
+            <strong>Repeat</strong> to loop them. Running pauses the PLC auto-move so the two don't fight over the arm; it resumes when the program ends or you press Stop.
+            Gripper and suction blocks drive the ESP32 end tool.
+          </p>
+          <div class="prog-layout">
+            <div class="prog-palette" id="progPalette"></div>
+            <div class="prog-canvas" id="progCanvas"></div>
+          </div>
+          <div class="ra-section" style="margin-top:1rem">
+            <div style="display:flex;align-items:center;justify-content:space-between">
+              <div class="ra-section-title" style="margin:0">Run Log</div>
+              <button class="ra-btn ra-btn-ghost ra-btn-sm" id="progLogClear">Clear log</button>
+            </div>
+            <div class="ra-log" id="progLog" style="margin-top:0.4rem;min-height:5rem;max-height:12rem"></div>
+          </div>
         </div>
 
         <!-- ═══════════════════════════════════════════════════════ -->
@@ -1406,5 +1486,6 @@
 
   <script src="/assets/js/app-shell.js"></script>
   <script src="/assets/js/robot-arm-v3-page.js"></script>
+  <script src="/assets/js/robot-arm-program.js?v=1"></script>
 </body>
 </html>

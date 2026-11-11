@@ -1,0 +1,642 @@
+/**
+ * Robot Arm "Program" tab — drag-and-drop sequence builder.
+ *
+ * A program is a tree of blocks. Loop blocks hold a child list. The runner
+ * walks the tree one block at a time and awaits each backend call, so a move
+ * finishes before the next block starts.
+ *
+ * Backend endpoints used (all already exist):
+ *   POST /api/robot-arm/home            -> go to the PLC home waypoint
+ *   POST /api/robot-arm/move-xyz        -> straight-line move (blocks until done)
+ *   POST /api/robot-arm/move            -> single joint { joint, angle }
+ *   POST /api/robot-arm/command         -> passthrough (end-tool commands)
+ *   POST /api/robot-arm/stop            -> stop all joints
+ *   POST /api/robot-arm/manual-override -> pause PLC auto-move while we run
+ */
+(function () {
+  'use strict';
+
+  var STORAGE_KEY = 'sf2.robotArm.program.v1';
+
+  // ── block catalogue ──────────────────────────────────────────────────────
+  // fields: { key, label, type:'number'|'select', def, min, max, step, options }
+  var BLOCKS = {
+    home: {
+      label: 'Home', icon: 'home', cat: 'motion',
+      fields: [],
+      summary: function () { return 'Go to home position'; }
+    },
+    moveTo: {
+      label: 'Move To XYZ', icon: 'open_with', cat: 'motion',
+      fields: [
+        { key: 'x', label: 'X mm', def: 0, step: 0.1 },
+        { key: 'y', label: 'Y mm', def: -100, step: 0.1 },
+        { key: 'z', label: 'Z mm', def: 90, step: 0.1 },
+        { key: 'speed', label: 'Speed mm/s', def: 20, min: 1, max: 200, step: 1 }
+      ],
+      summary: function (p) { return 'X ' + p.x + '  Y ' + p.y + '  Z ' + p.z + '  @ ' + p.speed + ' mm/s'; }
+    },
+    moveJoint: {
+      label: 'Move Joint', icon: 'rotate_right', cat: 'motion',
+      fields: [
+        { key: 'joint', label: 'Joint', def: 1, min: 1, max: 6, step: 1 },
+        { key: 'angle', label: 'Angle °', def: 0, min: -180, max: 180, step: 1 }
+      ],
+      summary: function (p) { return 'Joint ' + p.joint + ' → ' + p.angle + '°'; }
+    },
+    gripperOpen: {
+      label: 'Gripper Open', icon: 'back_hand', cat: 'tool',
+      fields: [{ key: 'angle', label: 'Open angle °', def: 0, min: 0, max: 180, step: 1 }],
+      summary: function (p) { return 'End-tool servo → ' + p.angle + '°'; }
+    },
+    gripperClose: {
+      label: 'Gripper Close', icon: 'pan_tool', cat: 'tool',
+      fields: [{ key: 'angle', label: 'Closed angle °', def: 90, min: 0, max: 180, step: 1 }],
+      summary: function (p) { return 'End-tool servo → ' + p.angle + '°'; }
+    },
+    suctionOn: {
+      label: 'Suction On', icon: 'air', cat: 'tool',
+      fields: [{ key: 'duty', label: 'PWM duty 0–255', def: 255, min: 0, max: 255, step: 1 }],
+      summary: function (p) { return 'End-tool PWM1 = ' + p.duty; }
+    },
+    suctionOff: {
+      label: 'Suction Off', icon: 'air', cat: 'tool',
+      fields: [],
+      summary: function () { return 'End-tool PWM1 = 0'; }
+    },
+    wait: {
+      label: 'Wait', icon: 'timer', cat: 'flow',
+      fields: [{ key: 'seconds', label: 'Seconds', def: 1, min: 0, max: 600, step: 0.1 }],
+      summary: function (p) { return 'Pause ' + p.seconds + ' s'; }
+    },
+    repeat: {
+      label: 'Repeat', icon: 'repeat', cat: 'flow', container: true,
+      fields: [{ key: 'times', label: 'Times', def: 3, min: 1, max: 9999, step: 1 }],
+      summary: function (p) { return 'Run the blocks inside ' + p.times + ' times'; }
+    },
+    forever: {
+      label: 'Repeat Forever', icon: 'all_inclusive', cat: 'flow', container: true,
+      fields: [],
+      summary: function () { return 'Loop until you press Stop'; }
+    },
+    comment: {
+      label: 'Comment', icon: 'notes', cat: 'flow',
+      fields: [{ key: 'text', label: 'Note', def: '', type: 'text' }],
+      summary: function (p) { return p.text || 'Note (does nothing)'; }
+    }
+  };
+
+  var PALETTE_GROUPS = [
+    { title: 'Motion', cat: 'motion' },
+    { title: 'Gripper / Tool', cat: 'tool' },
+    { title: 'Timing & Loops', cat: 'flow' }
+  ];
+
+  // ── state ────────────────────────────────────────────────────────────────
+  var program = [];            // root list of blocks
+  var nextId = 1;
+  var running = false;
+  var stopRequested = false;
+  var activeId = null;
+  var dragInfo = null;         // { kind:'new', type } | { kind:'move', id }
+  var runLogLines = [];
+
+  function el(id) { return document.getElementById(id); }
+
+  function defaults(type) {
+    var p = {};
+    BLOCKS[type].fields.forEach(function (f) { p[f.key] = f.def; });
+    return p;
+  }
+
+  function makeBlock(type, params) {
+    var b = { id: nextId++, type: type, params: Object.assign(defaults(type), params || {}) };
+    if (BLOCKS[type].container) b.children = [];
+    return b;
+  }
+
+  // ── tree helpers ─────────────────────────────────────────────────────────
+  // Returns { list, index, block } for a block id, or null.
+  function locate(id, list) {
+    list = list || program;
+    for (var i = 0; i < list.length; i++) {
+      if (list[i].id === id) return { list: list, index: i, block: list[i] };
+      if (list[i].children) {
+        var r = locate(id, list[i].children);
+        if (r) return r;
+      }
+    }
+    return null;
+  }
+
+  function containsId(block, id) {
+    if (!block.children) return false;
+    return block.children.some(function (c) { return c.id === id || containsId(c, id); });
+  }
+
+  function reId(blocks) {
+    blocks.forEach(function (b) {
+      b.id = nextId++;
+      if (b.children) reId(b.children);
+    });
+  }
+
+  function cloneBlocks(blocks) {
+    return JSON.parse(JSON.stringify(blocks));
+  }
+
+  function countBlocks(list) {
+    var n = 0;
+    list.forEach(function (b) { n += 1 + (b.children ? countBlocks(b.children) : 0); });
+    return n;
+  }
+
+  // ── persistence ──────────────────────────────────────────────────────────
+  function save() {
+    try { localStorage.setItem(STORAGE_KEY, JSON.stringify(program)); } catch (_) {}
+    var c = el('progCount');
+    if (c) c.textContent = countBlocks(program) + ' block' + (countBlocks(program) === 1 ? '' : 's');
+  }
+
+  // Drops anything malformed/unknown so a bad import can't crash the editor.
+  function sanitize(list, depth) {
+    if (!Array.isArray(list) || depth > 8) return [];
+    var out = [];
+    list.forEach(function (raw) {
+      if (!raw || !BLOCKS[raw.type]) return;
+      var b = makeBlock(raw.type, {});
+      BLOCKS[raw.type].fields.forEach(function (f) {
+        var v = raw.params && raw.params[f.key];
+        if (f.type === 'text') b.params[f.key] = String(v == null ? '' : v).slice(0, 200);
+        else if (v !== undefined && isFinite(Number(v))) b.params[f.key] = Number(v);
+      });
+      if (b.children) b.children = sanitize(raw.children, depth + 1);
+      out.push(b);
+    });
+    return out;
+  }
+
+  function load() {
+    try {
+      var raw = localStorage.getItem(STORAGE_KEY);
+      if (raw) program = sanitize(JSON.parse(raw), 0);
+    } catch (_) { program = []; }
+  }
+
+  // ── rendering ────────────────────────────────────────────────────────────
+  function esc(s) {
+    return String(s).replace(/[&<>"']/g, function (c) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+    });
+  }
+
+  function renderPalette() {
+    var host = el('progPalette');
+    if (!host) return;
+    var html = '';
+    PALETTE_GROUPS.forEach(function (g) {
+      html += '<div class="prog-pal-title">' + g.title + '</div>';
+      Object.keys(BLOCKS).forEach(function (type) {
+        var d = BLOCKS[type];
+        if (d.cat !== g.cat) return;
+        html += '<div class="prog-pal-item cat-' + d.cat + '" draggable="true" data-type="' + type + '" title="Drag into the program, or click to add to the end">' +
+          '<i class="material-icons">' + d.icon + '</i><span>' + d.label + '</span></div>';
+      });
+    });
+    host.innerHTML = html;
+  }
+
+  function renderBlock(b) {
+    var d = BLOCKS[b.type];
+    var h = '<div class="prog-block cat-' + d.cat + (b.id === activeId ? ' running' : '') + '" draggable="true" data-id="' + b.id + '">';
+    h += '<div class="prog-block-head">';
+    h += '<i class="material-icons prog-grip">drag_indicator</i>';
+    h += '<i class="material-icons prog-ico">' + d.icon + '</i>';
+    h += '<span class="prog-name">' + d.label + '</span>';
+    d.fields.forEach(function (f) {
+      var v = b.params[f.key];
+      if (f.type === 'text') {
+        h += '<input class="prog-in prog-in-text" data-id="' + b.id + '" data-key="' + f.key + '" type="text" maxlength="200" placeholder="note…" value="' + esc(v) + '">';
+      } else {
+        h += '<label class="prog-f"><span>' + f.label + '</span><input class="prog-in" data-id="' + b.id + '" data-key="' + f.key + '" type="number" value="' + esc(v) + '"' +
+          (f.min !== undefined ? ' min="' + f.min + '"' : '') + (f.max !== undefined ? ' max="' + f.max + '"' : '') +
+          (f.step !== undefined ? ' step="' + f.step + '"' : '') + '></label>';
+      }
+    });
+    h += '<span class="prog-spacer"></span>';
+    h += '<button class="prog-mini" data-act="dup" data-id="' + b.id + '" title="Duplicate"><i class="material-icons">content_copy</i></button>';
+    h += '<button class="prog-mini" data-act="del" data-id="' + b.id + '" title="Delete"><i class="material-icons">close</i></button>';
+    h += '</div>';
+    if (d.container) {
+      h += '<div class="prog-children">' + renderList(b.children, b.id) + '</div>';
+    }
+    h += '</div>';
+    return h;
+  }
+
+  // Every list is a drop target. Slots between blocks are where drops land.
+  function renderList(list, parentId) {
+    var pid = parentId === undefined ? '' : parentId;
+    var h = '<div class="prog-list" data-parent="' + pid + '">';
+    list.forEach(function (b, i) {
+      h += '<div class="prog-slot" data-parent="' + pid + '" data-index="' + i + '"></div>';
+      h += renderBlock(b);
+    });
+    h += '<div class="prog-slot prog-slot-end' + (list.length === 0 ? ' empty' : '') + '" data-parent="' + pid + '" data-index="' + list.length + '">' +
+      (list.length === 0 ? (pid === '' ? 'Drag blocks here to build your program' : 'Drop blocks here') : '') + '</div>';
+    h += '</div>';
+    return h;
+  }
+
+  function render() {
+    var host = el('progCanvas');
+    if (!host) return;
+    host.innerHTML = renderList(program, undefined);
+    save();
+  }
+
+  // ── drag & drop ──────────────────────────────────────────────────────────
+  function clearHighlights() {
+    document.querySelectorAll('.prog-slot.hot').forEach(function (s) { s.classList.remove('hot'); });
+  }
+
+  function listFor(parentId) {
+    if (parentId === '') return program;
+    var loc = locate(Number(parentId));
+    return loc && loc.block.children ? loc.block.children : null;
+  }
+
+  function handleDrop(slot) {
+    if (!dragInfo || running) return;
+    var parentId = slot.getAttribute('data-parent');
+    var index = Number(slot.getAttribute('data-index'));
+    var target = listFor(parentId);
+    if (!target) return;
+
+    if (dragInfo.kind === 'new') {
+      target.splice(index, 0, makeBlock(dragInfo.type));
+    } else if (dragInfo.kind === 'move') {
+      var from = locate(dragInfo.id);
+      if (!from) return;
+      // Can't drop a loop inside itself.
+      if (parentId !== '' && (Number(parentId) === from.block.id || containsId(from.block, Number(parentId)))) return;
+      // Removing first shifts later indices when staying in the same list.
+      if (from.list === target && index > from.index) index -= 1;
+      from.list.splice(from.index, 1);
+      target.splice(index, 0, from.block);
+    }
+    render();
+  }
+
+  function bindCanvas() {
+    var pal = el('progPalette');
+    var cv = el('progCanvas');
+    if (!pal || !cv) return;
+
+    pal.addEventListener('dragstart', function (e) {
+      var it = e.target.closest('.prog-pal-item');
+      if (!it) return;
+      dragInfo = { kind: 'new', type: it.getAttribute('data-type') };
+      e.dataTransfer.effectAllowed = 'copy';
+      try { e.dataTransfer.setData('text/plain', dragInfo.type); } catch (_) {}
+    });
+    pal.addEventListener('dragend', function () { dragInfo = null; clearHighlights(); });
+    pal.addEventListener('click', function (e) {
+      var it = e.target.closest('.prog-pal-item');
+      if (!it || running) return;
+      program.push(makeBlock(it.getAttribute('data-type')));
+      render();
+    });
+
+    cv.addEventListener('dragstart', function (e) {
+      var blk = e.target.closest ? e.target.closest('.prog-block') : null;
+      // Don't start a drag from inside an input (lets you select text).
+      if (!blk || (e.target.tagName === 'INPUT')) return;
+      e.stopPropagation();
+      dragInfo = { kind: 'move', id: Number(blk.getAttribute('data-id')) };
+      e.dataTransfer.effectAllowed = 'move';
+      try { e.dataTransfer.setData('text/plain', 'move'); } catch (_) {}
+      blk.classList.add('dragging');
+    });
+    cv.addEventListener('dragend', function () {
+      dragInfo = null;
+      clearHighlights();
+      cv.querySelectorAll('.dragging').forEach(function (n) { n.classList.remove('dragging'); });
+    });
+
+    // Highlight the nearest slot to the pointer within the list being hovered.
+    cv.addEventListener('dragover', function (e) {
+      if (!dragInfo || running) return;
+      var list = e.target.closest('.prog-list');
+      if (!list) return;
+      e.preventDefault();
+      e.dataTransfer.dropEffect = dragInfo.kind === 'new' ? 'copy' : 'move';
+      clearHighlights();
+      var best = null, bestDist = Infinity;
+      list.querySelectorAll(':scope > .prog-slot').forEach(function (s) {
+        var r = s.getBoundingClientRect();
+        var d = Math.abs(e.clientY - (r.top + r.height / 2));
+        if (d < bestDist) { bestDist = d; best = s; }
+      });
+      if (best) best.classList.add('hot');
+    });
+    cv.addEventListener('drop', function (e) {
+      var hot = cv.querySelector('.prog-slot.hot');
+      if (!hot) return;
+      e.preventDefault();
+      e.stopPropagation();
+      var slot = hot;
+      clearHighlights();
+      handleDrop(slot);
+      dragInfo = null;
+    });
+
+    // Parameter edits (no re-render, so focus is kept while typing).
+    cv.addEventListener('input', function (e) {
+      var inp = e.target;
+      if (!inp.classList || !inp.classList.contains('prog-in')) return;
+      var loc = locate(Number(inp.getAttribute('data-id')));
+      if (!loc) return;
+      var key = inp.getAttribute('data-key');
+      if (inp.type === 'text') loc.block.params[key] = inp.value;
+      else if (inp.value !== '' && isFinite(Number(inp.value))) loc.block.params[key] = Number(inp.value);
+      save();
+    });
+
+    cv.addEventListener('click', function (e) {
+      var btn = e.target.closest('.prog-mini');
+      if (!btn || running) return;
+      var loc = locate(Number(btn.getAttribute('data-id')));
+      if (!loc) return;
+      if (btn.getAttribute('data-act') === 'del') {
+        loc.list.splice(loc.index, 1);
+      } else {
+        var copy = cloneBlocks([loc.block]);
+        reId(copy);
+        loc.list.splice(loc.index + 1, 0, copy[0]);
+      }
+      render();
+    });
+  }
+
+  // ── run log ──────────────────────────────────────────────────────────────
+  function log(msg, kind) {
+    var t = new Date().toLocaleTimeString();
+    runLogLines.push({ t: t, msg: msg, kind: kind || 'info' });
+    if (runLogLines.length > 300) runLogLines.shift();
+    var host = el('progLog');
+    if (!host) return;
+    host.innerHTML = runLogLines.map(function (l) {
+      return '<div class="prog-log-' + l.kind + '">[' + l.t + '] ' + esc(l.msg) + '</div>';
+    }).join('');
+    host.scrollTop = host.scrollHeight;
+  }
+
+  // ── runner ───────────────────────────────────────────────────────────────
+  function post(url, body) {
+    return fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body || {})
+    }).then(function (r) {
+      return r.text().then(function (t) {
+        var data = {};
+        try { data = t ? JSON.parse(t) : {}; } catch (_) {}
+        if (!r.ok) {
+          var msg = data.error || (data.bridge_response && data.bridge_response.message) || ('HTTP ' + r.status);
+          var err = new Error(msg);
+          err.data = data;
+          throw err;
+        }
+        return data;
+      });
+    });
+  }
+
+  function sleep(ms) {
+    // Sleeps in short slices so Stop takes effect quickly.
+    return new Promise(function (resolve) {
+      var end = Date.now() + ms;
+      (function tick() {
+        if (stopRequested || Date.now() >= end) return resolve();
+        setTimeout(tick, Math.min(100, end - Date.now()));
+      })();
+    });
+  }
+
+  function toolCmd(payload) {
+    return post('/api/robot-arm/command', payload).then(function (d) {
+      var r = d.bridge_response || {};
+      if (r.type === 'error') throw new Error(r.message || 'End tool error');
+      return d;
+    });
+  }
+
+  function checkMove(d) {
+    if (d.stalled || (d.bridge_response && d.bridge_response.type === 'stall')) {
+      throw new Error('Arm stalled — motors stopped');
+    }
+  }
+
+  async function execBlock(b) {
+    var p = b.params;
+    switch (b.type) {
+      case 'home':
+        checkMove(await post('/api/robot-arm/home', { speed: 20 }));
+        break;
+      case 'moveTo':
+        checkMove(await post('/api/robot-arm/move-xyz', { x: p.x, y: p.y, z: p.z, speed: p.speed }));
+        break;
+      case 'moveJoint':
+        await post('/api/robot-arm/move', { joint: p.joint, angle: p.angle });
+        // moveJoint returns immediately — give the servo a moment to travel.
+        await sleep(800);
+        break;
+      case 'gripperOpen':
+      case 'gripperClose':
+        await toolCmd({ command: 'toolSetServoEnabled', enabled: true });
+        await toolCmd({ command: 'toolSetServoAngle', angle: p.angle });
+        await sleep(500);
+        break;
+      case 'suctionOn':
+        await toolCmd({ command: 'toolSetPwm', pwm1Duty: p.duty, pwm2Duty: 0, enable1: true, enable2: false });
+        break;
+      case 'suctionOff':
+        await toolCmd({ command: 'toolSetPwm', pwm1Duty: 0, pwm2Duty: 0, enable1: false, enable2: false });
+        break;
+      case 'wait':
+        await sleep(p.seconds * 1000);
+        break;
+      case 'comment':
+        break;
+    }
+  }
+
+  async function runList(list) {
+    for (var i = 0; i < list.length; i++) {
+      if (stopRequested) return;
+      var b = list[i];
+      var d = BLOCKS[b.type];
+      if (b.type === 'repeat' || b.type === 'forever') {
+        var total = b.type === 'forever' ? Infinity : b.params.times;
+        for (var n = 1; n <= total && !stopRequested; n++) {
+          setActive(b.id);
+          log(d.label + (total === Infinity ? ' — pass ' + n : ' — ' + n + ' of ' + total));
+          if (!b.children.length && b.type === 'forever') { log('Empty forever loop — stopping to avoid a hot spin', 'warn'); return; }
+          await runList(b.children);
+        }
+        continue;
+      }
+      setActive(b.id);
+      if (b.type !== 'comment') log(d.label + ': ' + d.summary(b.params));
+      await execBlock(b);
+    }
+  }
+
+  function setActive(id) {
+    activeId = id;
+    document.querySelectorAll('.prog-block.running').forEach(function (n) { n.classList.remove('running'); });
+    if (id !== null) {
+      var n = document.querySelector('.prog-block[data-id="' + id + '"]');
+      if (n) {
+        n.classList.add('running');
+        if (n.scrollIntoView) n.scrollIntoView({ block: 'nearest' });
+      }
+    }
+  }
+
+  function setRunUi(on) {
+    running = on;
+    var runBtn = el('progRunBtn'), stopBtn = el('progStopBtn');
+    if (runBtn) runBtn.disabled = on;
+    if (stopBtn) stopBtn.disabled = !on;
+    var cv = el('progCanvas');
+    if (cv) cv.classList.toggle('locked', on);
+    var st = el('progState');
+    if (st) {
+      st.textContent = on ? 'Running' : 'Idle';
+      st.className = 'prog-state' + (on ? ' on' : '');
+    }
+  }
+
+  async function runProgram() {
+    if (running) return;
+    if (!program.length) { log('Nothing to run — add some blocks first', 'warn'); return; }
+    stopRequested = false;
+    setRunUi(true);
+    log('Program started (' + countBlocks(program) + ' blocks)');
+    try {
+      // Stop the PLC auto-move loop fighting us for the arm.
+      await post('/api/robot-arm/manual-override', { enabled: true, duration_sec: 3600 });
+    } catch (e) {
+      log('Could not pause PLC auto-move: ' + e.message + ' — aborting', 'error');
+      setRunUi(false);
+      return;
+    }
+    try {
+      await runList(program);
+      log(stopRequested ? 'Program stopped' : 'Program finished', stopRequested ? 'warn' : 'ok');
+    } catch (e) {
+      log('Error: ' + e.message + ' — program halted', 'error');
+      try { await post('/api/robot-arm/stop'); } catch (_) {}
+    } finally {
+      setActive(null);
+      // Don't leave the suction running after a halted program.
+      try { await toolCmd({ command: 'toolSetPwm', pwm1Duty: 0, pwm2Duty: 0, enable1: false, enable2: false }); } catch (_) {}
+      try { await post('/api/robot-arm/manual-override', { enabled: false }); log('PLC auto-move resumed'); } catch (_) {
+        log('Could not release manual override — it will expire on its own', 'warn');
+      }
+      setRunUi(false);
+    }
+  }
+
+  async function stopProgram() {
+    if (!running) return;
+    stopRequested = true;
+    log('Stop requested…', 'warn');
+    try { await post('/api/robot-arm/stop'); } catch (e) { log('Stop command error: ' + e.message, 'error'); }
+  }
+
+  // ── toolbar actions ──────────────────────────────────────────────────────
+  function exportProgram() {
+    var blob = new Blob([JSON.stringify({ version: 1, program: program }, null, 2)], { type: 'application/json' });
+    var a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = 'robot-program.json';
+    document.body.appendChild(a);
+    a.click();
+    setTimeout(function () { URL.revokeObjectURL(a.href); a.remove(); }, 0);
+  }
+
+  function importProgram(file) {
+    var rd = new FileReader();
+    rd.onload = function () {
+      try {
+        var parsed = JSON.parse(rd.result);
+        var list = sanitize(Array.isArray(parsed) ? parsed : parsed.program, 0);
+        if (!list.length) throw new Error('no valid blocks found');
+        program = list;
+        render();
+        log('Imported ' + countBlocks(list) + ' blocks from ' + file.name);
+      } catch (e) {
+        log('Import failed: ' + e.message, 'error');
+      }
+    };
+    rd.readAsText(file);
+  }
+
+  function loadExample() {
+    var h = function (t, p, kids) { var b = makeBlock(t, p); if (kids) b.children = kids; return b; };
+    program = [
+      h('home'),
+      h('gripperOpen'),
+      h('repeat', { times: 3 }, [
+        h('moveTo', { x: 40, y: -100, z: 60, speed: 20 }),
+        h('suctionOn'),
+        h('wait', { seconds: 1 }),
+        h('moveTo', { x: 6.8, y: -99.1, z: 94.1, speed: 20 }),
+        h('suctionOff'),
+        h('wait', { seconds: 0.5 })
+      ]),
+      h('home')
+    ];
+    render();
+  }
+
+  function bindToolbar() {
+    var b;
+    if ((b = el('progRunBtn')))   b.addEventListener('click', runProgram);
+    if ((b = el('progStopBtn')))  b.addEventListener('click', stopProgram);
+    if ((b = el('progClearBtn'))) b.addEventListener('click', function () {
+      if (running) return;
+      if (program.length && !window.confirm('Clear the whole program?')) return;
+      program = [];
+      render();
+    });
+    if ((b = el('progExampleBtn'))) b.addEventListener('click', function () { if (!running) loadExample(); });
+    if ((b = el('progExportBtn')))  b.addEventListener('click', exportProgram);
+    var imp = el('progImportFile');
+    if ((b = el('progImportBtn')) && imp) {
+      b.addEventListener('click', function () { if (!running) imp.click(); });
+      imp.addEventListener('change', function () {
+        if (imp.files && imp.files[0]) importProgram(imp.files[0]);
+        imp.value = '';
+      });
+    }
+    if ((b = el('progLogClear'))) b.addEventListener('click', function () { runLogLines = []; log('Log cleared'); });
+  }
+
+  function init() {
+    if (!el('tab-program')) return;
+    load();
+    renderPalette();
+    render();
+    bindCanvas();
+    bindToolbar();
+    setRunUi(false);
+    log('Ready. Drag blocks from the left into the program.');
+  }
+
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
+  else init();
+})();
