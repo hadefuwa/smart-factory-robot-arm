@@ -32,8 +32,8 @@ SSH=(ssh -n -o BatchMode=yes -o ConnectTimeout=8 "$PI")
 
 git rev-parse -q --verify "refs/tags/$BASE" >/dev/null ||
   { echo "ERROR: tag '$BASE' missing. Create it at a commit known to match the Pi."; exit 1; }
-[ -z "$(git status --porcelain --untracked-files=no)" ] ||
-  { echo "ERROR: uncommitted changes. Commit first, then deploy."; exit 1; }
+[ -z "$(git status --porcelain --untracked-files=no -- app)" ] ||
+  { echo "ERROR: uncommitted changes under app/. Commit first, then deploy."; exit 1; }
 
 mapfile -t FILES   < <(git diff --name-only --diff-filter=AMR "$BASE" HEAD -- app/)
 mapfile -t DELETED < <(git diff --name-only --diff-filter=D   "$BASE" HEAD -- app/)
