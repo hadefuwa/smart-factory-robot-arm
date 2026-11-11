@@ -43,6 +43,7 @@ CATEGORIES = {
     'auto_move',  # PLC target dispatch, arrival, timeout, invalid_target
     'safety',     # interlock activations, torque-off events
     'manual',     # manual override on/off
+    'fault',      # servo faults / collisions, shown live on the Robot Arm Faults tab
 }
 
 _log_lock = threading.Lock()
@@ -150,12 +151,13 @@ def read_recent_events(
     since_epoch: Optional[float] = None,
     category: Optional[str] = None,
     severity: Optional[str] = None,
+    days: int = 2,
 ) -> List[Dict[str, Any]]:
-    """Read recent events from today's file (and yesterday's if needed).
-    Returns newest first. Filter args are applied after reading."""
+    """Read recent events from today's file (and earlier days if `days` > 1,
+    up to the retention limit). Returns newest first. Filter args are applied after reading."""
     files: List[str] = []
     today = datetime.now()
-    for offset in range(0, 2):  # today and yesterday is enough for "recent"
+    for offset in range(0, max(1, min(int(days), EVENT_LOG_RETENTION_DAYS))):
         d = today - timedelta(days=offset)
         p = os.path.join(EVENT_LOG_DIR, f"events-{d.strftime('%Y-%m-%d')}.jsonl")
         if os.path.exists(p):

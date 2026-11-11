@@ -1304,6 +1304,32 @@
             </div>
           </div>
 
+          <!-- Fault log: every fault, kept on the Pi for 30 days -->
+          <div class="ra-section">
+            <div class="ra-section-title">Fault Log <span id="faultLogCount" style="font-weight:400;color:var(--text-muted);text-transform:none;letter-spacing:0"></span></div>
+            <div style="display:flex;align-items:center;gap:0.8rem;margin-bottom:0.6rem;flex-wrap:wrap">
+              <label style="font-size:0.8rem;color:var(--text-muted)">Show
+                <select id="faultLogDays" class="ra-input" style="width:auto;display:inline-block">
+                  <option value="1">today</option>
+                  <option value="2">last 2 days</option>
+                  <option value="7" selected>last 7 days</option>
+                  <option value="30">last 30 days</option>
+                </select>
+              </label>
+              <label style="font-size:0.8rem;color:var(--text-muted)"><input type="checkbox" id="faultLogCleared" checked> include "cleared" and restart entries</label>
+              <button class="ra-btn ra-btn-ghost ra-btn-sm" id="faultLogCsvBtn">Download CSV</button>
+              <span id="faultLogMsg" style="font-size:0.75rem;color:var(--text-muted)"></span>
+            </div>
+            <div style="overflow:auto;max-height:340px;border:1px solid var(--border);border-radius:6px">
+              <table class="fault-servo-table" id="faultLogTable">
+                <thead><tr><th>Time</th><th>Joint</th><th>Fault</th><th>Details</th></tr></thead>
+                <tbody id="faultLogBody">
+                  <tr><td colspan="4" style="color:var(--text-muted);text-align:center;padding:1rem">Loading…</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+
           <!-- Per-servo table -->
           <div class="ra-section">
             <div class="ra-section-title">Per-Servo Health</div>

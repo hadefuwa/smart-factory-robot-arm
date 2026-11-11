@@ -2532,6 +2532,97 @@
     }
   }
 
+  // ── Fault log: every fault the Pi has recorded (event log, category 'fault' plus the collision restart/lockout/reset entries) ──
+  var faultLogRows = [];
+  var faultLogTimer = null;
+  var FAULT_LOG_LABELS = {
+    collision: 'Collision stop', servo_fault: 'Servo fault', over_temp: 'Over-temperature',
+    under_voltage: 'Under-voltage', high_load: 'High load',
+    collision_cleared: 'Collision cleared', collision_auto_restart: 'Auto-restart',
+    collision_auto_restart_failed: 'Auto-restart failed', collision_lockout: 'Collision lock-out',
+    collision_reset_plc: 'Reset from PLC'
+  };
+  function faultLogLabel(ev) {
+    if (FAULT_LOG_LABELS[ev.event]) return FAULT_LOG_LABELS[ev.event];
+    var m = /^(.*)_cleared$/.exec(ev.event);
+    return m ? ((FAULT_LOG_LABELS[m[1]] || m[1]) + ' cleared') : ev.event;
+  }
+  function faultLogIsCleared(ev) { return /_cleared$|auto_restart|reset_plc/.test(ev.event); }
+  function faultLogJoint(ev) {
+    var f = ev.fields || {};
+    return f.joint != null ? 'J' + f.joint : '—';
+  }
+  function faultLogDetails(ev) {
+    var f = ev.fields || {}, bits = [];
+    if (f.lastLoad != null) bits.push('load at trip ' + f.lastLoad + '%' + (f.lastLoadAgeMs != null ? ' (' + f.lastLoadAgeMs + ' ms old)' : ''));
+    if (f.peakLoad3s != null) bits.push('peak 3 s ' + f.peakLoad3s + '%');
+    if (f.angleDegrees != null) bits.push('angle ' + Number(f.angleDegrees).toFixed(1) + '°');
+    if (f.voltage != null) bits.push(Number(f.voltage).toFixed(1) + ' V');
+    if (f.temperature != null) bits.push(f.temperature + ' °C');
+    return (ev.message || '') + (bits.length ? '  [' + bits.join(', ') + ']' : '');
+  }
+  function renderFaultLog() {
+    var body = el('faultLogBody');
+    if (!body) return;
+    var showCleared = !el('faultLogCleared') || el('faultLogCleared').checked;
+    var rows = faultLogRows.filter(function (ev) { return showCleared || !faultLogIsCleared(ev); });
+    var cnt = el('faultLogCount');
+    if (cnt) cnt.textContent = '(' + faultLogRows.filter(function (ev) { return !faultLogIsCleared(ev); }).length + ' faults)';
+    if (!rows.length) {
+      body.innerHTML = '<tr><td colspan="4" style="color:var(--text-muted);text-align:center;padding:1rem">No faults recorded in this period</td></tr>';
+      return;
+    }
+    function esc(s) { return String(s).replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); }
+    body.innerHTML = rows.map(function (ev) {
+      var cleared = faultLogIsCleared(ev);
+      var colour = cleared ? 'var(--text-muted)' : (ev.severity === 'error' ? 'var(--status-danger)' : 'var(--status-warning)');
+      return '<tr' + (cleared ? '' : ' class="fault-row"') + '>' +
+        '<td style="white-space:nowrap">' + esc((ev.ts || '').replace('T', ' ').slice(0, 19)) + '</td>' +
+        '<td><b>' + faultLogJoint(ev) + '</b></td>' +
+        '<td style="color:' + colour + ';font-weight:700;white-space:nowrap">' + esc(faultLogLabel(ev)) + '</td>' +
+        '<td style="font-size:0.78rem">' + esc(faultLogDetails(ev)) + '</td></tr>';
+    }).join('');
+  }
+  async function loadFaultLog() {
+    var days = (el('faultLogDays') && el('faultLogDays').value) || '7';
+    var msg = el('faultLogMsg');
+    try {
+      var d = await apiRequest('/api/events?limit=1000&days=' + encodeURIComponent(days));
+      faultLogRows = ((d && d.events) || []).filter(function (ev) {
+        return ev.category === 'fault' || (ev.category === 'safety' && /^collision/.test(ev.event));
+      });
+      renderFaultLog();
+      if (msg) msg.textContent = 'Updated ' + new Date().toLocaleTimeString();
+    } catch (e) {
+      if (msg) msg.textContent = 'Could not load the log: ' + e.message;
+    }
+  }
+  function downloadFaultLogCsv() {
+    var q = function (s) { return '"' + String(s == null ? '' : s).replace(/"/g, '""') + '"'; };
+    var lines = ['time,joint,fault,details'].concat(faultLogRows.map(function (ev) {
+      return [q(ev.ts), q(faultLogJoint(ev)), q(faultLogLabel(ev)), q(faultLogDetails(ev))].join(',');
+    }));
+    var a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([lines.join('\r\n')], { type: 'text/csv' }));
+    a.download = 'robot-arm-fault-log.csv';
+    document.body.appendChild(a); a.click(); a.remove();
+  }
+  function initFaultLog() {
+    var tab = document.querySelector('.ra-tab[data-tab="faults"]');
+    if (!tab || !el('faultLogBody')) return;
+    // Refresh every 3 s while the Faults tab is open; the log itself lives on the Pi, so nothing is lost when it is closed.
+    function sync() {
+      var open = el('tab-faults') && el('tab-faults').classList.contains('active');
+      if (open && !faultLogTimer) { loadFaultLog(); faultLogTimer = setInterval(loadFaultLog, 3000); }
+      if (!open && faultLogTimer) { clearInterval(faultLogTimer); faultLogTimer = null; }
+    }
+    document.querySelectorAll('.ra-tab').forEach(function (t) { t.addEventListener('click', function () { setTimeout(sync, 0); }); });
+    if (el('faultLogDays')) el('faultLogDays').addEventListener('change', loadFaultLog);
+    if (el('faultLogCleared')) el('faultLogCleared').addEventListener('change', renderFaultLog);
+    if (el('faultLogCsvBtn')) el('faultLogCsvBtn').addEventListener('click', downloadFaultLogCsv);
+    sync();
+  }
+
   function renderFaults(joints) {
     var t = faultThresholds;
     var available = (joints || []).filter(function (j) { return j.available; });
@@ -3343,6 +3434,7 @@
     loadPositions();
     loadTaughtPositions();
     loadFaultConfig();
+    initFaultLog();
     loadDimensionsConfig();
     setCommsPaused(false);
   }

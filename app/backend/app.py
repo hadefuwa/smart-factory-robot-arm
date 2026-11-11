@@ -1033,6 +1033,12 @@ def _collision_auto_restart_loop():
             at = c.get('at')
             if st['seen_at'] != at:            # a new collision: count it, lock out on the Nth in the window
                 st['seen_at'] = at
+                det = c.get('detail') if isinstance(c.get('detail'), dict) else {}
+                log_event('fault', 'collision',
+                          'J{} {}: last load {} %, peak {} % in the last 3 s'.format(
+                              c.get('joint'), c.get('reason') or 'collision stop',
+                              det.get('lastLoad', '?'), det.get('peakLoad3s', '?')),
+                          severity=SEVERITY_ERROR, joint=c.get('joint'), reason=c.get('reason'), **det)
                 now = time.time()
                 st['collisions'] = [t for t in st['collisions'] if now - t <= cfg['window_s']] + [now]
                 if len(st['collisions']) >= cfg['max_collisions']:
@@ -1062,6 +1068,78 @@ def _collision_auto_restart_loop():
 def start_collision_auto_restart():
     threading.Thread(target=_collision_auto_restart_loop, daemon=True, name='collision-auto-restart').start()
     logger.info('Collision auto-restart monitor started')
+
+
+# Fault log: every servo fault that appears in the bridge status is written to the event log
+# (category 'fault'), so the Faults tab keeps a permanent history. A fault is logged when it starts and
+# again when it has been gone for FAULT_CLEAR_HOLD_S, with its duration and worst value.
+# Collisions are logged by the collision loop above (they carry the bridge's load detail).
+FAULT_CLEAR_HOLD_S = 2.0
+fault_monitor_state: Dict[Any, Dict[str, Any]] = {}
+
+
+def _fault_conditions(j: Dict[str, Any], t: Dict[str, float]) -> Dict[str, Any]:
+    """{kind: (value, text)} for each fault condition a joint is in right now."""
+    out: Dict[str, Any] = {}
+    if j.get('faulted'):
+        b = j.get('faultByte') or 0
+        out['servo_fault'] = (b, 'servo fault byte 0x{:02x} ({})'.format(b, j.get('faultDescription') or 'unknown'))
+    temp, volt, load = j.get('temperature'), j.get('voltage'), j.get('load')
+    if isinstance(temp, (int, float)) and temp > t['temp_max_c']:
+        out['over_temp'] = (temp, 'temperature {:.1f} C over the {:.0f} C limit'.format(temp, t['temp_max_c']))
+    if isinstance(volt, (int, float)) and 0 < volt < t['voltage_min_v']:
+        out['under_voltage'] = (volt, 'supply {:.1f} V under the {:.1f} V limit'.format(volt, t['voltage_min_v']))
+    if isinstance(load, (int, float)) and load > t['load_max_pct']:
+        out['high_load'] = (load, 'load {:.0f} % over the {:.0f} % limit'.format(load, t['load_max_pct']))
+    return out
+
+
+def _fault_monitor_tick() -> None:
+    last = robot_arm_bridge_state.get('last_status')
+    joints = last.get('joints') if isinstance(last, dict) else None
+    if not isinstance(joints, list):
+        return
+    cfg = load_config().get('robot_arm_faults', {})
+    t = {'temp_max_c': float(cfg.get('temp_max_c', 60)), 'voltage_min_v': float(cfg.get('voltage_min_v', 7.0)),
+         'load_max_pct': float(cfg.get('load_max_pct', 80))}
+    now = time.time()
+    for j in joints:
+        if not isinstance(j, dict) or not j.get('available'):
+            continue
+        n = j.get('joint')
+        active = _fault_conditions(j, t)
+        for kind in ('servo_fault', 'over_temp', 'under_voltage', 'high_load'):
+            key = (n, kind)
+            st = fault_monitor_state.get(key)
+            if kind in active:
+                val, text = active[kind]
+                if st is None:
+                    fault_monitor_state[key] = {'since': now, 'last_seen': now, 'worst': val, 'text': text}
+                    log_event('fault', kind, 'J{}: {}'.format(n, text), severity=SEVERITY_ERROR if kind == 'servo_fault' else SEVERITY_WARN,
+                              joint=n, value=val, angle=j.get('angleDegrees'), load=j.get('load'),
+                              temperature=j.get('temperature'), voltage=j.get('voltage'))
+                else:
+                    st['last_seen'] = now
+                    st['worst'] = min(st['worst'], val) if kind == 'under_voltage' else max(st['worst'], val)
+            elif st is not None and now - st['last_seen'] >= FAULT_CLEAR_HOLD_S:
+                del fault_monitor_state[key]
+                log_event('fault', kind + '_cleared', 'J{}: {} cleared after {:.1f} s, worst value {}'.format(
+                    n, kind.replace('_', ' '), st['last_seen'] - st['since'], st['worst']),
+                    severity=SEVERITY_INFO, joint=n, duration_s=round(st['last_seen'] - st['since'], 1), worst=st['worst'])
+
+
+def _fault_monitor_loop():
+    while True:
+        time.sleep(0.5)
+        try:
+            _fault_monitor_tick()
+        except Exception as e:
+            logger.warning('Fault monitor error: %s', e)
+
+
+def start_fault_monitor():
+    threading.Thread(target=_fault_monitor_loop, daemon=True, name='fault-monitor').start()
+    logger.info('Fault monitor started')
 
 
 def _plc_auto_status() -> Dict[str, Any]:
@@ -2583,6 +2661,7 @@ def init_clients():
         start_plc_telemetry_writer()
         start_position_logger()
         start_collision_auto_restart()
+        start_fault_monitor()
         # Create compatibility wrapper for gradual migration
         plc_client = PLCClientCompatWrapper(plc_worker)
         logger.info("✅ NEW PLC worker started (100ms cycle, cache-based reads)")
@@ -4921,7 +5000,11 @@ def get_events():
     category = request.args.get('category') or None
     severity = request.args.get('severity') or None
     try:
-        events = read_recent_events(limit=limit, since_epoch=since, category=category, severity=severity)
+        days = int(request.args.get('days', 2))
+    except Exception:
+        days = 2
+    try:
+        events = read_recent_events(limit=limit, since_epoch=since, category=category, severity=severity, days=days)
         return jsonify({'success': True, 'count': len(events), 'events': events})
     except Exception as e:
         return jsonify({'success': False, 'error': str(e)}), 500
