@@ -7,3 +7,4 @@ scripts/power_diagnostics/* text eol=lf
 *.jpg binary
 *.ico binary
 scripts/deploy-to-pi.sh text eol=lf
+*.patch -text
