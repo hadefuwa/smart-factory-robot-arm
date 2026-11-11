@@ -10,7 +10,7 @@ Measured against a fresh clone of his `main` at `5ef0f4f` (2026-11-11). Section 
 
 | Part | Size | Against Ben |
 |---|---|---|
-| **Bridge** (`app/robotarmv3-pi-service/`, 6,428 lines in the four main JS files) | our patches are **+134 / -5 lines in two files** (about 2%); everything else is byte-identical | **Close.** `server.js` +56 / -4, `servoWorker.js` +78 / -1 against the copy we took on 2026-11-04 |
+| **Bridge** (`app/robotarmv3-pi-service/`, 6,428 lines in the four main JS files) | our patches are **+269 / -43 lines in three files, plus a 97-line new module** (about 5%, tests excluded); everything else is byte-identical | **Close, but no longer tiny.** `servoWorker.js` +163 / -8, `server.js` +85 / -11, `robotArmST3215.js` +21 / -24 against the copy we took on 2026-11-04. The 2026-11-11 linear-path fix is most of it |
 | **Behind him** | 2 commits on this folder (`503a43c`, `52c1674`), both end-tool firmware related | Small; the rest of his folder is already merged |
 | **Flask backend** (`app/backend/app.py`, 8,568 lines) | ours entirely | **Different design.** Ben has no equivalent; his counterpart is the Electron pendant, which we have not compared |
 | **Web page** (`robot-arm.html` 1,521 lines, `robot-arm-v3-page.js` 3,363 lines) | ours entirely | Different, and a lot bigger than his pendant cards |
@@ -38,6 +38,12 @@ So the arm bridge is Ben's code; what makes us different is everything above it.
    straight-down path from Inspection (above) also jumps J3 by +21 deg in one waypoint about four steps in.
    Replayed offline with his own code; see section 7. Ask how he expects positions at the edge of reach to be handled.
 4. **Arrival check and acceleration** are still our change to make (section 5).
+
+**Update 2026-11-11 (later the same day):** our side of asks 1 and 2 is now patched and deployed (one-packet servo write,
+speeds from the real distance and cadence, a coordinated finish, a per-joint speed cap). First results on the arm: the tip's
+worst distance from the straight line on the Inspection descent went from 107 mm to 52 to 64 mm, no servo write failures
+in 39 paths. It is not fully fixed: only 39% of waypoints reach the servos. The change, the numbers and the questions for Ben
+are in `FOR_BEN_linear-path-speed-fix.md`, with the patch in `for-ben-linear-path-speed-fix.patch`.
 
 Done since the first revision: the bridge is on his `main` (batched moves, exact tool-down IK, J5 limit -60 deg),
 our experimental solvers were removed, and servo protection is partly applied (section 1, point 4).
@@ -86,6 +92,11 @@ Bridge service environment: `PORT=8090`, `SERIAL_PORT=/dev/serial0`, `SERIAL_BAU
 | 3 | `servoWorker.js`, `server.js` | **Collision stop** and its detail: a servo overload cuts torque on all joints, aborts the linear path and latches until `clearCollision`. Commands `clearCollision`, `simulateCollision`; `collision` (with the last load and 3 s peak) in every status | about 110 lines | the servo's own protection only drops to about 20% torque and the arm sags while a path keeps running | Worth offering to Ben |
 | 4 | `server.js` | **Gripper rotation during a linear move**: optional `endJoint6` and `joint6DegPerSec` turn J6 inside the path | about 30 lines | the path re-commands all six joints every waypoint, so a separate J6 move is overwritten | Optional |
 | - | `server.js` | `kinematicsSetLockedJoints` stub: replies "no locked joints" | few lines | our backend sends it on connect | No |
+
+Added 2026-11-11 (offered to Ben, see `FOR_BEN_linear-path-speed-fix.md`): `moveToAngle` writes position, time and speed in one packet and no
+longer swallows speed errors; `moveJointsBatch` works the speed out from the real distance and cadence; `settleLinearPath` finishes the last
+goal with all joints together; `executeLinearMove` stretches only the waypoints that need it (`LINEAR_MAX_JOINT_DEG_PER_SEC`, default 110);
+new `linearPathTiming.js` with tests. About 240 lines.
 
 Removed since the first revision: the locked-joint IK and the stacked position-plus-tool-direction solver (patches 4 and 5), and the widened J5 URDF limit (patch 6). They remain in git history.
 

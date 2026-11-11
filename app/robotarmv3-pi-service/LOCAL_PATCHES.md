@@ -81,4 +81,4 @@ on the descent to Inspection the big joint (J2) arrived in 0.5 s while J5 and J3
 | `linearPathTiming.js` (new) | The timing maths as pure functions, with `linearPathTiming.test.js` (run `node linearPathTiming.test.js`; no arm needed). |
 
 Both limits can be changed without editing code: set `LINEAR_MAX_JOINT_DEG_PER_SEC` / `LINEAR_SETTLE_DEG_PER_SEC` in the service environment.
-Re-apply after merging Ben's `server.js`, `servoWorker.js` and `robotArmST3215.js`. Not measured on the arm yet when this was written: see the test result in `docs/FOR_BEN_linear-path-speed-fix.md`.
+Re-apply after merging Ben's `server.js`, `servoWorker.js` and `robotArmST3215.js`. First live results (2026-11-11, same day) are in `docs/FOR_BEN_linear-path-speed-fix.md`.

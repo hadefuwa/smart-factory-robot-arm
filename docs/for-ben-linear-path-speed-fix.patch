@@ -1,0 +1,513 @@
+diff --git a/app/robotarmv3-pi-service/linearPathTiming.js b/app/robotarmv3-pi-service/linearPathTiming.js
+new file mode 100644
+index 0000000..f3516c3
+--- /dev/null
++++ b/app/robotarmv3-pi-service/linearPathTiming.js
+@@ -0,0 +1,97 @@
++'use strict';
++/**
++ * LOCAL (SF2): timing maths for server-side linear paths. Pure functions, no I/O,
++ * so they can be unit-tested without the arm (see linearPathTiming.test.js).
++ *
++ * Background. `executeLinearMove` turns a Cartesian line into waypoints and streams one
++ * all-joint batch per waypoint. Two things went wrong on the arm:
++ *
++ *  1. The plan could ask for more joint speed than the servos can deliver (a 200 mm move at
++ *     500+ mm/s is planned to take 0.3 s). The joints then fall out of step: the big joints
++ *     arrive at once, the small ones crawl, and the tip swings off the line.
++ *  2. The worker keeps only the newest waypoint when the bus is behind, but each waypoint's
++ *     speed was computed from a ONE-step travel. A delivered waypoint that is several steps
++ *     ahead of the servo's previous goal was therefore written with a speed that is several
++ *     times too low. Position is absolute (always right); speed was relative (wrong).
++ *
++ * planWaypointTiming() fixes (1) by stretching only the steps that need it.
++ * jointSpeedStepsPerSec() and settleSpeeds() fix (2): the speed comes from the real distance
++ * to the new goal over the real time available, and the last goal is finished together.
++ */
++
++const STEPS_PER_DEG = 11.37;      // ST3215: 4096 steps / 360 deg
++const SERVO_MAX_STEPS_PER_SEC = 3400;
++const SERVO_MIN_STEPS_PER_SEC = 50;
++
++/**
++ * Per-waypoint delays so that no joint has to exceed maxJointDegPerSec.
++ * Steps that already fit keep the nominal interval; only steps with a big joint jump are
++ * stretched. Returns the delay AFTER each waypoint is sent (ms).
++ *
++ * @param {number[]} startAngles   joint angles (deg) at the start of the path
++ * @param {number[][]} steps       waypoint joint angles (deg)
++ * @param {number} intervalMs      nominal interval from the requested Cartesian speed
++ * @param {{maxJointDegPerSec?: number}} [opts]
++ */
++function planWaypointTiming(startAngles, steps, intervalMs, opts) {
++    const maxRate = (opts && opts.maxJointDegPerSec > 0) ? opts.maxJointDegPerSec : 110;
++    const dtMs = [];
++    let prev = startAngles;
++    let totalMs = 0;
++    let slowedSteps = 0;
++    let peakJointDegPerSec = 0;
++    for (let i = 0; i < steps.length; i++) {
++        const a = steps[i];
++        let maxTravel = 0;
++        for (let j = 0; j < a.length; j++) {
++            maxTravel = Math.max(maxTravel, Math.abs(a[j] - (prev[j] || 0)));
++        }
++        const needMs = Math.ceil((maxTravel / maxRate) * 1000);
++        const dt = Math.max(intervalMs, needMs);
++        if (dt > intervalMs) slowedSteps++;
++        dtMs.push(dt);
++        totalMs += dt;
++        peakJointDegPerSec = Math.max(peakJointDegPerSec, maxTravel / (dt / 1000));
++        prev = a;
++    }
++    return { dtMs, totalMs, slowedSteps, peakJointDegPerSec };
++}
++
++/**
++ * Speed (steps/s) to write with a goal so the servo covers travelDeg in about dtMs, with a
++ * margin for its acceleration ramp.
++ */
++function jointSpeedStepsPerSec(travelDeg, dtMs, margin) {
++    const m = margin > 0 ? margin : 1.25;
++    const seconds = Math.max(dtMs, 1) / 1000;
++    const raw = Math.round(m * Math.abs(travelDeg) * STEPS_PER_DEG / seconds);
++    return Math.min(SERVO_MAX_STEPS_PER_SEC, Math.max(SERVO_MIN_STEPS_PER_SEC, raw));
++}
++
++/**
++ * Coordinated finish. Given the remaining distance of each joint to the final goal, choose one
++ * common time T so every joint arrives together, never faster than settleDegPerSec for the
++ * joint that has furthest to go.
++ *
++ * @param {number[]} remainingDeg  absolute remaining distance per joint (deg)
++ * @param {{settleDegPerSec?: number, minSeconds?: number, maxSeconds?: number}} [opts]
++ * @returns {{seconds: number, speeds: number[]}}
++ */
++function settleSpeeds(remainingDeg, opts) {
++    const rate = (opts && opts.settleDegPerSec > 0) ? opts.settleDegPerSec : 60;
++    const minS = (opts && opts.minSeconds > 0) ? opts.minSeconds : 0.3;
++    const maxS = (opts && opts.maxSeconds > 0) ? opts.maxSeconds : 4.0;
++    const furthest = Math.max(0, ...remainingDeg.map(Math.abs));
++    const seconds = Math.min(maxS, Math.max(minS, furthest / rate));
++    const speeds = remainingDeg.map(d => jointSpeedStepsPerSec(d, seconds * 1000, 1.0));
++    return { seconds, speeds };
++}
++
++module.exports = {
++    STEPS_PER_DEG,
++    SERVO_MAX_STEPS_PER_SEC,
++    SERVO_MIN_STEPS_PER_SEC,
++    planWaypointTiming,
++    jointSpeedStepsPerSec,
++    settleSpeeds
++};
+diff --git a/app/robotarmv3-pi-service/linearPathTiming.test.js b/app/robotarmv3-pi-service/linearPathTiming.test.js
+new file mode 100644
+index 0000000..263ae5e
+--- /dev/null
++++ b/app/robotarmv3-pi-service/linearPathTiming.test.js
+@@ -0,0 +1,111 @@
++'use strict';
++// LOCAL (SF2): offline tests for the linear-path timing maths and the one-packet servo write.
++// Run: node linearPathTiming.test.js   (no arm, no serial port needed)
++const assert = require('assert');
++const T = require('./linearPathTiming');
++const { ServoController } = require('./robotArmST3215');
++
++let passed = 0;
++function test(name, fn) { fn(); passed++; console.log('ok  - ' + name); }
++
++// ---- planWaypointTiming ------------------------------------------------------------------
++test('steps that already fit keep the nominal interval', () => {
++    const start = [0, 0, 0, 0, 0, 0];
++    const steps = [[1, 0, 0, 0, 0, 0], [2, 0, 0, 0, 0, 0], [3, 0, 0, 0, 0, 0]];   // 1 deg per 33 ms = 30 deg/s
++    const p = T.planWaypointTiming(start, steps, 33, { maxJointDegPerSec: 110 });
++    assert.deepStrictEqual(p.dtMs, [33, 33, 33]);
++    assert.strictEqual(p.slowedSteps, 0);
++});
++
++test('only the step with a big joint jump is stretched', () => {
++    const start = [0, 0, 0, 0, 0, 0];
++    const steps = [[1, 0, 0, 0, 0, 0], [1, 0, 22, 0, 0, 0], [2, 0, 22, 0, 0, 0]];  // J3 jumps 22 deg in one step
++    const p = T.planWaypointTiming(start, steps, 33, { maxJointDegPerSec: 110 });
++    assert.strictEqual(p.dtMs[0], 33);
++    assert.strictEqual(p.dtMs[1], 200);                 // ceil(22 / 110 * 1000)
++    assert.strictEqual(p.dtMs[2], 33);
++    assert.strictEqual(p.slowedSteps, 1);
++    assert.ok(p.peakJointDegPerSec <= 110.01, 'no step may exceed the cap, got ' + p.peakJointDegPerSec);
++    assert.strictEqual(p.totalMs, 33 + 200 + 33);
++});
++
++test('no step exceeds the cap on a hard path (replay-style numbers)', () => {
++    const start = [-4.5, -49.0, 53.8, 0, -2.0, -0.8];
++    const steps = [];
++    for (let i = 1; i <= 9; i++) steps.push([start[0], start[1] - 4.5 * i, start[2] - 2.1 * i, 0, start[4] + 6.3 * i, start[5]]);
++    const p = T.planWaypointTiming(start, steps, 33, { maxJointDegPerSec: 110 });
++    assert.ok(p.peakJointDegPerSec <= 110.01);
++    assert.ok(p.totalMs > 9 * 33, 'the path must have been slowed');
++});
++
++// ---- jointSpeedStepsPerSec ---------------------------------------------------------------
++test('speed follows the REAL distance over the real time, not a one-step distance', () => {
++    // A waypoint delivered 4 steps late (132 ms) that is 4 degrees ahead needs ~4x the speed of a 1 degree step.
++    const oneStep  = T.jointSpeedStepsPerSec(1, 33, 1.25);
++    const fourAway = T.jointSpeedStepsPerSec(4, 33, 1.25);
++    assert.ok(Math.abs(fourAway / oneStep - 4) < 0.1);
++    // ...and the same 4 degrees given 4x the time needs the same speed as the one-step case.
++    assert.ok(Math.abs(T.jointSpeedStepsPerSec(4, 132, 1.25) - oneStep) <= 1);
++});
++
++test('speed is clamped to the servo range', () => {
++    assert.strictEqual(T.jointSpeedStepsPerSec(0, 33, 1.25), 50);
++    assert.strictEqual(T.jointSpeedStepsPerSec(80, 20, 1.25), 3400);
++});
++
++// ---- settleSpeeds ------------------------------------------------------------------------
++test('settle brings every joint home together', () => {
++    const remaining = [0.4, 41, 19, 0, 52, 1];                    // the J2 / J3 / J5 pattern recorded on the arm
++    const { seconds, speeds } = T.settleSpeeds(remaining, { settleDegPerSec: 60 });
++    assert.ok(seconds >= 0.3 && seconds <= 4.0);
++    for (let j = 0; j < remaining.length; j++) {
++        if (remaining[j] < 5) continue;                             // tiny ones sit on the 50 steps/s floor
++        const t = (remaining[j] * T.STEPS_PER_DEG) / speeds[j];
++        assert.ok(Math.abs(t - seconds) < 0.05 * seconds + 0.02, `joint ${j} would take ${t.toFixed(2)} s, expected ${seconds.toFixed(2)} s`);
++    }
++    // the furthest joint (J5, 52 deg) gets the highest speed, never the crawl of the old code
++    assert.strictEqual(Math.max(...speeds), speeds[4]);
++    assert.ok(speeds[4] > 600, 'J5 should be finishing at about 60 deg/s, got ' + speeds[4]);
++});
++
++// ---- the one-packet servo write ----------------------------------------------------------
++test('moveToAngle writes position, time and speed in ONE packet (registers 42-47)', async () => {
++    const calls = [];
++    const servo = Object.create(ServoController.prototype);
++    servo.servoId = 5; servo.currentSpeed = 1500; servo.zeroTrimSteps = 0;
++    servo.writeData = async (address, data) => { calls.push({ address, data }); return true; };
++    servo.logServoCommandError = () => {};
++    await servo.moveToAngle(30, 300);
++    assert.strictEqual(calls.length, 1, 'exactly one bus write (was: a speed write, a 15 ms pause, then a position write)');
++    assert.strictEqual(calls[0].address, 42);
++    assert.strictEqual(calls[0].data.length, 6);
++    const pos = calls[0].data[0] | (calls[0].data[1] << 8);
++    assert.strictEqual(pos, servo.angleToSteps(30));
++    assert.deepStrictEqual(calls[0].data.slice(2, 4), [0, 0]);              // goal time 0 = use speed
++    assert.strictEqual(calls[0].data[4] | (calls[0].data[5] << 8), 300);    // goal speed
++    assert.strictEqual(servo.currentSpeed, 300);
++});
++
++test('a failed write is an error for the speed too, and the speed is NOT recorded as applied', async () => {
++    const servo = Object.create(ServoController.prototype);
++    servo.servoId = 3; servo.currentSpeed = 1500; servo.zeroTrimSteps = 0;
++    servo.writeData = async () => { throw new Error('Write timeout'); };
++    servo.logServoCommandError = () => {};
++    await assert.rejects(() => servo.moveToAngle(10, 400), /Write timeout/);
++    assert.strictEqual(servo.currentSpeed, 1500, 'currentSpeed must not claim a speed the servo never acknowledged');
++});
++
++test('speed is clamped and rounded before it is written', async () => {
++    const calls = [];
++    const servo = Object.create(ServoController.prototype);
++    servo.servoId = 1; servo.currentSpeed = 100; servo.zeroTrimSteps = 0;
++    servo.writeData = async (a, d) => { calls.push(d); return true; };
++    servo.logServoCommandError = () => {};
++    await servo.moveToAngle(0, 99999);
++    assert.strictEqual(calls[0][4] | (calls[0][5] << 8), 3400);
++    await servo.moveToAngle(0, 123.6);
++    assert.strictEqual(calls[1][4] | (calls[1][5] << 8), 124);
++});
++
++// async tests are queued by test(); wait for them, then report
++process.on('beforeExit', () => { console.log(`\n${passed} tests passed`); });
+diff --git a/app/robotarmv3-pi-service/robotArmST3215.js b/app/robotarmv3-pi-service/robotArmST3215.js
+index 52bf16a..7e56c87 100644
+--- a/app/robotarmv3-pi-service/robotArmST3215.js
++++ b/app/robotarmv3-pi-service/robotArmST3215.js
+@@ -47,6 +47,7 @@ const STS_TORQUE_ENABLE = 40;
+ const STS_ACC = 41;
+ const STS_GOAL_POSITION_L = 42;
+ const STS_GOAL_POSITION_H = 43;
++const STS_GOAL_TIME_L = 44;      // LOCAL PATCH (SF2): goal time, written together with position and speed (registers 42-47)
+ const STS_GOAL_SPEED_L = 46;
+ const STS_GOAL_SPEED_H = 47;
+ const STS_PRESENT_POSITION_L = 56;
+@@ -1202,33 +1203,29 @@ class ServoController {
+         try {
+             // Use provided speed, or the current stored speed
+             // Check explicitly for null/undefined, but allow 0 as a valid speed value
+-            const speedToUse = (speed !== null && speed !== undefined) ? speed : this.currentSpeed;
+-            
+-            // Always write the speed register before the position command.
+-            // Skipping when speedToUse === currentSpeed was an optimisation, but it
+-            // caused intermittent "too slow" moves: if a previous speed write failed
+-            // silently (ack timeout — the catch in setSpeed swallows it), currentSpeed
+-            // tracks the intended value while the servo still holds the old value.
+-            // The next call with the same intended speed then skips the write, so the
+-            // servo runs at the stale speed.  Always writing costs one extra bus write
+-            // (~7 ms) per joint per move — acceptable.
+-            try {
+-                await this.setSpeed(speedToUse);
+-            } catch (_) {
+-                // Ack lost; servo very likely received the write anyway — continue.
+-            }
+-            await new Promise((resolve) => setTimeout(resolve, BUS_GAP_BETWEEN_WRITES_MS));
+-            
+-            // Don't read position before move - it can cause response matching issues
+-            // Just proceed with the move
+-            if (DEBUG) console.log(`Servo ${this.servoId}: Moving to angle ${angleDegrees}° (position ${position}) at speed ${speedToUse} step/s`);
+-
++            let speedToUse = (speed !== null && speed !== undefined) ? speed : this.currentSpeed;
++            if (!(speedToUse >= 0)) speedToUse = 0;
++            if (speedToUse > MAX_SPEED) speedToUse = MAX_SPEED;
++            speedToUse = Math.round(speedToUse);
++
++            // LOCAL PATCH (SF2): goal position, goal time and goal speed are the contiguous
++            // registers 42-47. Write them in ONE packet, as the Feetech reference WritePosEx
++            // does, instead of a speed write, a 15 ms pause and a separate position write.
++            //  - the speed and the position now take effect together, never one without the other;
++            //  - a lost acknowledgement is an error for both, not silently ignored for the speed
++            //    (the old code swallowed speed-write errors, so a joint could keep a stale speed
++            //    while its position was always updated: the "intermittent too slow moves");
++            //  - one bus transaction per joint instead of two plus a pause.
++            // Goal time 0 = "use the speed". Acceleration (register 41) is left as configured.
+             const data = [
+-                this.stsLobyte(position),   // Low byte first
+-                this.stsHibyte(position)    // High byte second
++                this.stsLobyte(position), this.stsHibyte(position),   // 42-43 goal position
++                0, 0,                                                  // 44-45 goal time (0 = use speed)
++                this.stsLobyte(speedToUse), this.stsHibyte(speedToUse) // 46-47 goal speed
+             ];
++            if (DEBUG) console.log(`Servo ${this.servoId}: Moving to angle ${angleDegrees}° (position ${position}) at speed ${speedToUse} step/s`);
+             await this.writeData(STS_GOAL_POSITION_L, data);
+-            if (DEBUG) console.log(`Servo ${this.servoId}: Position command sent (bytes: 0x${data[0].toString(16).padStart(2,'0')} 0x${data[1].toString(16).padStart(2,'0')})`);
++            // Only record the speed once the servo has acknowledged it.
++            this.currentSpeed = speedToUse;
+         } catch (error) {
+             this.logServoCommandError('move to angle', error);
+             throw error;
+diff --git a/app/robotarmv3-pi-service/server.js b/app/robotarmv3-pi-service/server.js
+index 292258b..2d75a32 100644
+--- a/app/robotarmv3-pi-service/server.js
++++ b/app/robotarmv3-pi-service/server.js
+@@ -18,6 +18,11 @@ const crypto      = require('crypto');
+ const { exec, execFile, fork } = require('child_process');
+ const { promisify } = require('util');
+ const { robotKinematics } = require('./kinematicsService');
++// LOCAL PATCH (SF2): per-waypoint timing so no joint is asked for more than it can do (linearPathTiming.js).
++const linearTiming = require('./linearPathTiming');
++// Fastest any joint may be asked to move during a linear path. Steps that would need more are stretched.
++// About the 120 deg/s the Standalone Server Guide suggests, with margin for the 1.25 speed margin below.
++const LINEAR_MAX_JOINT_DEG_PER_SEC = Number(process.env.LINEAR_MAX_JOINT_DEG_PER_SEC) || 110;
+ const ledController = require('./ledController');
+ const execFileAsync = promisify(execFile);
+ 
+@@ -1046,12 +1051,18 @@ async function handleCommand(ws, data) {
+                     }
+                 }
+ 
++                // LOCAL PATCH (SF2): stretch only the waypoints whose joint jump would exceed
++                // LINEAR_MAX_JOINT_DEG_PER_SEC (after J6 has been folded into the steps above).
++                const timing = linearTiming.planWaypointTiming(startAngles, steps, intervalMs, { maxJointDegPerSec: LINEAR_MAX_JOINT_DEG_PER_SEC });
++
+                 linearPathRunning  = true;
+                 linearPathClientWs = ws;
+                 updateLed();
+ 
+-                // Acknowledge immediately — client can display progress
+-                sendResponse({ type: 'linearPathStarted', totalSteps: steps.length, totalDistanceMm, intervalMs, requestId });
++                // Acknowledge immediately — client can display progress.
++                // durationMs is the real planned time (sum of the per-waypoint delays); intervalMs is the
++                // nominal one, kept for existing clients.
++                sendResponse({ type: 'linearPathStarted', totalSteps: steps.length, totalDistanceMm, intervalMs, durationMs: timing.totalMs, slowedSteps: timing.slowedSteps, peakJointDegPerSec: Math.round(timing.peakJointDegPerSec), requestId });
+ 
+                 // Execute asynchronously so stop commands can be processed between steps
+                 (async () => {
+@@ -1068,15 +1079,20 @@ async function handleCommand(ws, data) {
+                     // ramp, so lag does not build up differently per joint.
+                     const SPEED_MARGIN = 1.25;
+                     const startedAt = Date.now();
++                    const pathStartAngles = startAngles;
++                    let dueAt = startedAt;
+ 
+                     for (let i = 0; i < steps.length; i++) {
+                         if (!linearPathRunning) break;
+ 
+                         const angles = steps[i];
++                        const stepMs = timing.dtMs[i];
+                         const moves = [];
+                         for (let j = 0; j < angles.length; j++) {
+                             const travel = Math.abs(angles[j] - (prevAngles[j] || 0));
+-                            const spd = Math.max(50, Math.round(SPEED_MARGIN * travel * stepsPerDeg / (intervalMs / 1000)));
++                            // Fallback speed for one step; the worker recomputes it from the real distance
++                            // to the goal it last wrote and the real time since (see servoWorker.js).
++                            const spd = Math.max(50, Math.round(SPEED_MARGIN * travel * stepsPerDeg / (stepMs / 1000)));
+                             moves.push({ joint: j + 1, angle: angles[j], speed: spd });
+                         }
+                         if (servoWorker) {
+@@ -1084,14 +1100,20 @@ async function handleCommand(ws, data) {
+                                 type: 'immediateBusCommand',
+                                 command: 'moveJointsBatch',
+                                 moves: moves,
++                                seq: i + 1,
++                                total: steps.length,
++                                first: i === 0,
++                                final: i === steps.length - 1,
++                                dtMs: stepMs,
++                                prevAngles: i === 0 ? pathStartAngles : undefined,
+                                 clientId: ws.clientId
+                             });
+                         }
+                         prevAngles = angles;
+-                        // Pace against the wall clock so timer drift does not
+-                        // stretch the move.
+-                        const due = startedAt + (i + 1) * intervalMs;
+-                        await new Promise(resolve => setTimeout(resolve, Math.max(0, due - Date.now())));
++                        // Pace against the wall clock so timer drift does not stretch the move; each
++                        // waypoint has its own delay (longer where a joint has a big jump).
++                        dueAt += stepMs;
++                        await new Promise(resolve => setTimeout(resolve, Math.max(0, dueAt - Date.now())));
+                     }
+ 
+                     linearPathRunning  = false;
+diff --git a/app/robotarmv3-pi-service/servoWorker.js b/app/robotarmv3-pi-service/servoWorker.js
+index 570f2f9..2420069 100644
+--- a/app/robotarmv3-pi-service/servoWorker.js
++++ b/app/robotarmv3-pi-service/servoWorker.js
+@@ -188,6 +188,16 @@ let busWriteQueue        = [];
+ let statusPollJointIndex = 0;
+ const pendingImmediateMoves = {};
+ const LINEAR_BATCH_KEY = 'linearBatch';
++
++// LOCAL PATCH (SF2): cadence-aware linear-path speeds and a coordinated finish. See linearPathTiming.js.
++const linearTiming = require('./linearPathTiming');
++const LINEAR_SPEED_MARGIN = 1.25;   // same margin the bridge always used
++const LINEAR_SETTLE_DEG_PER_SEC = Number(process.env.LINEAR_SETTLE_DEG_PER_SEC) || 60;
++const LINEAR_SETTLE_TOLERANCE_DEG = 1.5;
++// State for the path being streamed. lastGoal[j] is the goal most recently WRITTEN to joint j: the
++// next speed is worked out from the distance to that goal, not from the distance to the (possibly
++// skipped) previous waypoint.
++const linearBatch = { lastGoal: [], lastAt: 0, lastSeq: 0, delivered: 0, skipped: 0, failures: 0, sumMs: 0, maxMs: 0 };
+ let immediateMoveDrainRunning = false;
+ let workerShuttingDown  = false;
+ let lastRescanTime      = 0;
+@@ -803,6 +813,14 @@ function scheduleImmediateCommand(msg) {
+     // A linear-path waypoint for all joints. Only the newest one matters: if
+     // the bus fell behind, an older waypoint is skipped rather than sent late.
+     if (msg.command === 'moveJointsBatch') {
++        // LOCAL PATCH (SF2): if the waypoint being replaced was the first of its path and had not
++        // been written yet, the new one inherits the "first" flag and start angles, otherwise the
++        // path's start state would be lost and the speeds worked out from a stale goal.
++        const replaced = pendingImmediateMoves[LINEAR_BATCH_KEY];
++        if (replaced && replaced.first && !msg.first) {
++            msg.first = true;
++            msg.prevAngles = replaced.prevAngles;
++        }
+         pendingImmediateMoves[LINEAR_BATCH_KEY] = msg;
+         drainImmediateMoveQueue();
+         return;
+@@ -846,6 +864,37 @@ async function waitForBusTickToFinish() {
+     }
+ }
+ 
++// LOCAL PATCH (SF2): after the last waypoint of a linear path, read where each joint actually is and
++// re-write the final goal with speeds that bring every joint home together. Without this a joint
++// that fell behind finishes at the speed of the path's last, tiny step (seen on the arm: J5 crawling
++// the last 50 deg at 300 steps/s for 2 s after J2 had already arrived).
++async function settleLinearPath(finalMoves) {
++    try {
++        await new Promise(r => setTimeout(r, 120));          // let the last write start the servos
++        const joints = [];
++        for (const m of finalMoves) {
++            const idx = m.joint - 1;
++            const servo = (idx >= 0 && idx < servos.length) ? servos[idx] : null;
++            if (!servo) continue;
++            const present = await servo.getAngle();
++            if (typeof present !== 'number' || present === -1) continue;     // read failed: leave that joint alone
++            joints.push({ joint: m.joint, servo, goal: m.angle, remaining: Math.abs(m.angle - present) });
++        }
++        if (joints.length === 0) return;
++        const worst = Math.max(...joints.map(j => j.remaining));
++        if (worst <= LINEAR_SETTLE_TOLERANCE_DEG) return;                    // already there
++        const plan = linearTiming.settleSpeeds(joints.map(j => j.remaining), { settleDegPerSec: LINEAR_SETTLE_DEG_PER_SEC });
++        for (let i = 0; i < joints.length; i++) {
++            if (joints[i].remaining <= 0.5) continue;
++            await joints[i].servo.moveToAngle(joints[i].goal, plan.speeds[i]);
++        }
++        log(`[LINEAR] settle: furthest joint ${worst.toFixed(1)} deg from goal, finishing together in ${plan.seconds.toFixed(2)} s ` +
++            `(remaining deg ${joints.map(j => 'J' + j.joint + ':' + j.remaining.toFixed(1)).join(' ')})`);
++    } catch (error) {
++        log(`[LINEAR] settle failed: ${formatCommandError(error)}`, true);
++    }
++}
++
+ async function runImmediateCommand(msg, moreMovesQueued) {
+     await waitForBusTickToFinish();
+ 
+@@ -1108,19 +1157,38 @@ async function handleBusCommand(clientId, data) {
+         }
+ 
+         case 'moveJointsBatch': {
+-            // One waypoint of a server-side linear path: every joint's goal
+-            // written back to back in a single bus slot. Unlike moveJoint this
+-            // skips the per-joint status read-back and per-joint quiet gaps -
+-            // the bus tick keeps polling status between waypoints - so all
+-            // joints get their goals together and the tool tip stays on the
+-            // planned line instead of joints updating one at a time.
++            // One waypoint of a server-side linear path: every joint's goal written back to back.
++            // LOCAL PATCH (SF2), see linearPathTiming.js:
++            //  - position, time and speed go in ONE packet per joint (moveToAngle);
++            //  - the speed is worked out here from the real distance to the goal last written and the
++            //    real time since the last delivery, because the bus can skip waypoints (only the newest
++            //    is kept) and the speed the bridge sent assumed a one-step move;
++            //  - on the last waypoint the joints are finished together (settle) instead of each one
++            //    crawling at the speed of the path's final tiny step;
++            //  - nothing is written while a collision is latched.
++            if (typeof collisionLatch !== 'undefined' && collisionLatch) return;   // SF2 collision patch; harmless without it
++            const batchStart = Date.now();
+             const moves = Array.isArray(data.moves) ? data.moves : [];
++            if (data.first) {
++                linearBatch.lastGoal = [];
++                (Array.isArray(data.prevAngles) ? data.prevAngles : []).forEach((v, i) => { linearBatch.lastGoal[i + 1] = v; });
++                linearBatch.lastAt = batchStart - (data.dtMs || 33);
++                linearBatch.lastSeq = 0; linearBatch.delivered = 0; linearBatch.skipped = 0;
++                linearBatch.failures = 0; linearBatch.sumMs = 0; linearBatch.maxMs = 0;
++            }
++            if (typeof data.seq === 'number' && data.seq > linearBatch.lastSeq + 1) linearBatch.skipped += data.seq - linearBatch.lastSeq - 1;
++            if (typeof data.seq === 'number') linearBatch.lastSeq = data.seq;
++            // Time the servos have had/have to reach this goal: the planned step time, or longer if
++            // the bus delivered late.
++            const dtEff = Math.max(data.dtMs || 33, batchStart - linearBatch.lastAt);
++            linearBatch.lastAt = batchStart;
+             for (const m of moves) {
+                 const jointIndex = m.joint - 1;
+                 if (jointIndex < 0 || jointIndex >= servos.length) continue;
+                 const servo = await resolveServoForJoint(jointIndex, m.joint);
+                 if (!servo) continue;
+-                const moveSpeed = (typeof m.speed === 'number' && !isNaN(m.speed) && m.speed >= 0) ? m.speed : 1500;
++                const from = (typeof linearBatch.lastGoal[m.joint] === 'number') ? linearBatch.lastGoal[m.joint] : m.angle;
++                const moveSpeed = linearTiming.jointSpeedStepsPerSec(m.angle - from, dtEff, LINEAR_SPEED_MARGIN);
+                 try {
+                     if (!servoTorqueEnabled[jointIndex]) {
+                         await servo.startServo();
+@@ -1128,12 +1196,22 @@ async function handleBusCommand(clientId, data) {
+                         cachedTorqueEnabled = null;
+                     }
+                     await servo.moveToAngle(m.angle, moveSpeed);
++                    linearBatch.lastGoal[m.joint] = m.angle;
+                     diag.busMovesCompleted++;
+                 } catch (error) {
++                    linearBatch.failures++;
+                     log(`[LINEAR] joint=${m.joint} FAILED: ${formatCommandError(error)}`, true);
+                     reply({ type: 'error', message: `Failed to move joint ${m.joint}: ${formatCommandError(error)}`, servoFault: !!(error && error.isOverload), joint: m.joint });
+                 }
+             }
++            const batchMs = Date.now() - batchStart;
++            linearBatch.delivered++; linearBatch.sumMs += batchMs; linearBatch.maxMs = Math.max(linearBatch.maxMs, batchMs);
++
++            if (data.final) {
++                await settleLinearPath(moves);
++                log(`[LINEAR] path done: ${linearBatch.delivered} of ${data.total || '?'} waypoints delivered, ${linearBatch.skipped} skipped by the bus, ` +
++                    `batch avg ${linearBatch.delivered ? Math.round(linearBatch.sumMs / linearBatch.delivered) : 0} ms / max ${linearBatch.maxMs} ms, ${linearBatch.failures} write failures`);
++            }
+             return;
+         }
+ 
