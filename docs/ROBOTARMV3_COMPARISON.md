@@ -19,18 +19,20 @@ So the arm bridge is Ben's code; what makes us different is everything above it.
 
 ## Priority asks for Ben
 
-1. **Joint-by-joint writes inside a "batched" linear move (new, top priority).** His `moveJointsBatch`
-   (`servoWorker.js`, identical to ours) loops over the joints and, for each, writes the speed, waits
-   15 ms (`BUS_GAP_BETWEEN_WRITES_MS`), then writes the goal. Six joints is at least 90 ms of pauses
-   per waypoint, against a waypoint interval of 33 to 40 ms. Goals therefore arrive 3 to 4 times
-   slower than the path expects, and J5 (the last joint that moves) gets each goal last. On 2026-11-11 J5
-   was seen lagging and moving slowly. This is read from the code and not yet measured on the arm. The
-   servo supports a single sync-write packet; our driver only implements sync read. Ask whether he has
-   considered sync write.
-2. **Per-joint speed cap with no coordination.** Each joint's speed is `1.25 x travel x 11.37 / interval`
-   (minimum 50 steps/s), then capped on its own at 3,400 steps/s (about 299 deg/s) in the driver. A capped joint does
-   not slow the others, so the path leaves the straight line and the servo is driven hard against its limit.
-   Question: should the waypoint time be stretched so that no joint exceeds a safe speed?
+1. **Each joint's final approach runs at the speed of the path's last step (top priority; recorded on the arm 2026-11-11).**
+   The bridge writes each joint's speed from that joint's own travel in the current waypoint
+   (`1.25 x travel x 11.37 / interval`). The last steps of a path are small, so a joint that is still behind finishes
+   its leftover distance at a tiny speed: J5's last-step speed is 94 to 243 steps/s (8 to 21 deg/s) for 100 to 700 mm/s,
+   against 421 to 3,400 for J2 (replay with his own kinematics). Recorded on the Pi during Cycle All (bridge status stream, about 22 updates a second): on the descent to
+   Inspection J2 went from -49 to -86 deg in 0.5 s at about 1,400 steps/s, the tip fell from z=83 to z=-91 mm in about
+   0.4 s (about 600 mm/s) and was 107 mm off the straight line, then J5 crawled the last 50 deg at a steady 300 to 350 steps/s
+   while the tip crept out to x=271 over 1.5 s. J3 does the same on an earlier waypoint (100 to 200 steps/s for 1.7 s). The result is
+   joints out of step, a drop, then a slow crawl, and not a straight line. Ask: should the last goal be written with a speed that
+   covers the remaining distance in the remaining time, or should the path wait for the joints to arrive?
+2. **Waypoint pacing outruns the servos.** At 500 to 700 mm/s the path is planned to finish in 0.3 to 0.4 s and the per-joint
+   speeds hit the 3,400 steps/s driver cap, so the joints cannot follow the plan. Separately, the per-waypoint writes go one joint at
+   a time (speed, a 15 ms pause, position), at least 90 ms for six joints against a 33 ms interval, and the servo supports a single
+   sync-write packet. That timing is read from the code and not measured; the recording shows item 1 is the larger effect.
 3. **Tool-down IK near a joint limit.** With his exact tool-down solver (`bb4035c`, now in our bridge)
    our taught Inspection point (273.2, 21.4, -112.7) needs J2 = -89.5 deg against a limit of -90 deg. The
    straight-down path from Inspection (above) also jumps J3 by +21 deg in one waypoint about four steps in.
@@ -147,7 +149,7 @@ Not part of Ben's design; each is a candidate to simplify or remove.
 | "Timed out before reaching waypoint N" with the arm a few mm short | XYZ arrival test is tighter than servo sag | Home reached to 7.9 mm and timed out at 5 mm (2026-11-04) |
 | "A linear path is already running" on the next move | The bridge acknowledges `executeLinearMove` at once and runs the path in the background, so a caller that treats the acknowledgement as "done" starts the next move early | Seen 2026-11-11 from the Program tab (fixed there by waiting the path duration); the backend's own route legs can hit it too |
 | Servo overload trips on the descent to Inspection (3 on 2026-11-11: J2 12:56:50, J5 12:57:19, J5 13:14:36), arm then drops for 3 s until auto-restart | The taught Inspection point needs J2 at -89.5 deg against a -90 deg limit, and the tool-down path has a +21 deg J3 jump about four steps in; speeds of 500 to 700 mm/s were in use | Offline replay with Ben's own kinematics: Inspection (above) joints (-3, -37, 33, -2, 10, 0), Inspection (-4, -89, 34, 0, 55, 0); position-only paths stay smooth (about 2 deg per step). Not yet measured on the arm |
-| J5 lags and moves slowly during a move | Last moving joint in each batch; 90 ms or more of bus pauses per waypoint against a 33 to 40 ms interval (ask 1) | From the code; not yet measured on the arm |
+| J5 and J3 arrive seconds after J2 during a straight-line move; the tip drops, then creeps | Each joint finishes its leftover distance at the speed of the last, small path step (ask 1); J2 front-loads | Recorded 2026-11-11: J5 steady 300 to 350 steps/s for 1.9 s after J2 had arrived; tip fell about 174 mm in 0.4 s and was 107 mm off the line. The status was also blind for 1.5 to 5 s during moves |
 | Joints reaching targets unevenly during linear moves | Mostly fixed by Ben's `5fa281b8`; the sequential writes inside the batch remain | Ask 1 |
 | Home not a repeatable pose | The `/home` endpoint is an XYZ target, not joint angles | 19 mm from the all-zero pose (2026-11-04) |
 | A 22 mm lift never completes | Servos on factory P with no I term do not act on a small error against gravity | J3 +1 to +4 deg commands: no movement (measured before the 2026-11-04 protection changes; not re-tested) |
@@ -187,5 +189,5 @@ Read the Pi's journal for the collision times. Replayed the Inspection descent o
 **Not covered.** Ben's `electron-app/` (the pendant) and anything outside `raspberry-pi-control-st3215/`; his `End Tool API ESP32` firmware
 against ours; the servo registers (not re-read for this revision); whether the end-tool firmware version matches his minor 4 or 5.
 The Standalone Server Guide text comes from the pristine mirror at `bb4035c`, which is two commits behind his `main` (it differs in three
-doc files). Claims about what the pendant does come from the guide text; I have not read the pendant code. The bus-timing and J5 findings
-are from reading the code and a model, not measurements.
+doc files). Claims about what the pendant does come from the guide text; I have not read the pendant code. The bus-timing finding is read from the code. The J5 and tip-path findings come from a recording of the bridge's own status stream
+(joint angle, speed and load) turned into tip positions with a forward-kinematics model; there was no camera or independent sensor.
