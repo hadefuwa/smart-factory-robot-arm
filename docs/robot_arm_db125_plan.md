@@ -415,3 +415,55 @@ at the present angle (as done on 2026-11-16, expect small shifts if goals are st
 4. Return Home with `cmd_id` and confirm DONE.
 Only `smart-factory.service` restarts for deploys of this change (safe since the 2026-11-16 startup
 fixes). Never restart `robotarmv3-pi.service` while the arm has torque on and is not supported.
+
+## 12. Taught positions and joint-zero Home (2026-11-16, evening)
+
+Owner's direction: the PLC's XYZ positions are wrong; the Pi's taught positions are right; and Home should
+be a plain Home command bit, not an XYZ: the Pi homes every joint to 0.
+
+### Pi (commit `f95b5b9`, deployed; 85 offline tests)
+- **Stations resolve on the Pi.** In handshake mode the PLC only picks the station. Final target:
+  pickup = taught `pickup`; quarantine = taught `inspection`; pallet = taught `pallet` plus the PLC's
+  cell offset (PLC target minus the PLC's own `Pallet.Home` read from DB123 bytes 60-65; offsets over
+  100 mm are ignored and logged). `config robot_arm.handshake_use_taught_positions` (default true).
+- **Home = every joint to 0.** The Home bit sends `moveJoint` 0 deg to J1-J6 (the existing homing speed,
+  300 steps/s), reports DONE when all are within 3 deg, FAILED/STALLED if nothing moves for 3 polls,
+  FAILED/TIMEOUT after 40 s. Abort and supersede hold the arm in place as before.
+  Config: `handshake_home_joint_zero` (default true, false = old XYZ route) and
+  `handshake_home_include_j6` (default true).
+- Event category `handshake` added to `event_logger.py` (commit `21e87dc`).
+
+### PLC (project `SF2_V0.7.100`, not saved or downloaded by Claude)
+`IO` (DB123) start values changed to the Pi's live taught points, rounded to whole mm: `System.Pickup_Location`
+(90, -137, -32), `System.Quarantine_Location` (273, 21, -113), `Pallet.Home` (1, -165, 60). Compiles with 0
+errors. The members are **Retain**, so running values stay as they are until the DB is reinitialised on
+download or edited from the HMI; the Pi no longer uses them for the final position in handshake mode
+(only `Pallet.Home` as the reference for cell offsets). `FB8` still writes the old Home XYZ (40, 260, 350)
+into `Commands.Position` for a Home command: unused by the Pi now, not removed (LAD edit).
+
+### Live results (arm clear, handshake on)
+| Move | Result |
+|---|---|
+| Home (joint zero), 17:19 | DONE in 2.0 s; joints within 0.5 deg of 0; tip at (162, 1.9, 110) |
+| Pickup (taught) | Final target (90.0, -137.1, -32.3) in the log; DONE at 5.6 s; arm (91.1, -138.6, -31.0) |
+| Pallet (taught), re-run | DONE at 5.1 s; arm (2.0, -166.6, 61.2) vs taught (1.3, -165.2, 59.5) |
+| Quarantine (taught), 17:21 | Route via the taught inspection-above point, DONE; arm (274.2, 23.5, -111.4) vs taught (273.2, 21.4, -112.7) |
+| Home after each | DONE |
+
+### Incident: the Reset button during a move (17:19:50)
+Pressing Reset made the PLC issue its own Home (`FB8` triggers Home from IN2, IN4, Reset and Stop):
+`cmd_id` 29 replaced the running Pallet move (Pi: `path_aborted (new cmd_id supersedes)`, arm held), the
+Pi started the joint-zero Home, and about 1 s later the PLC dropped the Home bit (`cmd_id` 0), so the Pi
+aborted the half-finished Home and held the arm (J2-J6 at 0, J1 still at 55 deg). This is the designed
+behaviour; the weak point is that a Home pulse of about 1 s is too short to finish. **To decide:**
+make the PLC hold the Home bit until the Pi reports DONE (`Move_Complete`), or let a Home command run to
+completion once started.
+
+### Open items from this round
+- **Taught `home` XYZ vs joint-zero Home.** Taught home is (172.1, 15.8, 82.5) but the joint-zero pose
+  measures (162, 1.9, 110). The XYZ planner's "hop via Home" and `at_home` test still use the taught
+  XYZ. Update taught `home` to the joint-zero XYZ or the hop will go somewhere else.
+- **Pallet cell offsets in the new frame.** The PLC adds +20 mm steps in X and Y for columns and rows
+  (FB9); only the first cell was run. Check the directions against the pallet in the arm's frame.
+- `FB11` sets `At_Pickup/Pallet/Quarantine` and `Move_Complete` from DONE but not `At_Home`.
+- The old Home XYZ move in `FB8` NW5 can be deleted.
