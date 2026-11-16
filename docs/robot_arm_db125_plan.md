@@ -217,8 +217,13 @@ Rollout order:
   pallet slot index) instead of XYZ, the Pi resolves it from its taught positions, and the Pi
   publishes the taught positions it uses to DB125 for display. Until then FB8 / FB9 still write XYZ
   that the Pi mostly overrides, except pallet cell offsets, which the Pi adds to its taught pallet.
-- **Abort stops the leg in flight (fixed, pending live test).** Before this change clearing the
-  station bit did not stop the leg already sent to the bridge: the arm finished it. Clearing the station bit (`cmd_id` 0) resets the
+- **Abort stops the path, but the arm still coasts ~95 mm.** Before this change clearing the
+  station bit did not stop the leg already sent to the bridge: the arm finished it. Now
+  `abortLinearPath` stops the waypoint stream (live-tested, test 5b), but the servos still travel on
+  to the goal that was already commanded ahead of them. A true stop would write each joint's
+  *present* angle as its goal on abort (hold in place, torque on). That is a bridge change
+  (`server.js` `abortLinearPath`) needing a restart of `robotarmv3-pi.service` and its own test.
+  Until then treat `cmd_id = 0` as "stop within about a second", not an instant stop. Clearing the station bit (`cmd_id` 0) resets the
   handshake and stops further route legs, but the leg already sent to the bridge (`executeLinearMove`)
   keeps running to its waypoint. The bridge has an `abortLinearPath` command (`server.js`); sending it
   on abort and on failures would make `cmd_id = 0` a true stop. Not done yet; motion-affecting change,
@@ -297,6 +302,7 @@ restart of an older build.
 | Live test 4a (REAL move: Home via `cmd_id`; 16:46, torque on, override off, `use_handshake` TRUE) | `cmd_id` 8 → `ack_id` 8, MOVING, `speed_used` 100 within 0.4 s; arm went from (90, 0, 22) to (173.0, 13.9, 83.7), the Pi's taught home (172.1, 15.8, 82.5); DONE at 4.0 s. Max servo load 17 %, no collision. Clearing the bit → everything back to 0 and IDLE. Pi events: `accepted`, `route_planned home: 1 waypoint`, `done`. Note the Home route is one straight line from a low pose (no lift waypoint) |
 | Live test 4b (REAL move: Pickup via `cmd_id`; 16:46:53) | `cmd_id` 9 → `ack_id` 9, MOVING within 0.4 s; 2-waypoint route (approach point, then down); arm ended at (195.4, 110.4, 184.2), the taught pickup (195.6, 109, 185.4); DONE at 7.5 s; peak load 15.6 %, no collision |
 | Live test 5 (REAL move aborted: Pallet requested, station bit cleared ~1.6 s into MOVING; 16:47:10) | `cmd_id` 10 accepted. After the bit was cleared: `cmd_id` 0, and within 0.7 s `ack_id` 0, IDLE. **But the arm still completed the leg already sent to the bridge** (to the pallet approach point, (208, 9, 306)) and the Pi sent no further leg. So abort stops the *route*, not the leg in flight (finding, see section 8) |
+| Live test 5b (abort with `abortLinearPath`; 16:50:36, build `6daf66d`) | Pallet requested, bit cleared 1.6 s into MOVING. Pi event `path_aborted`; handshake back to `cmd_id` 0 / `ack_id` 0 / IDLE in 0.6 s. The arm did **not** run on to the approach point (306): it stopped at z ≈ 227. But it **coasted about 95 mm (~1 s at 100 mm/s)** after the bit cleared (z 133 → 227) because the servos catch up to the goal that was already commanded ahead of them. Torque stayed on, no collision. Return Home: `cmd_id` 13, DONE in 2.7 s |
 | Live test 4c (return Home; 16:47:26) | `cmd_id` 11 → ack 11, DONE at 3.9 s, arm at (170.9, 14.5, 81.3) |
 | Live test 3 (stale command across a restart; 16:38, override on, arm torque off) | Pickup held, `cmd_id` 7 acked (FAILED/7). After `systemctl restart smart-factory`, with `cmd_id` 7 still held: `ack_id` stayed 0, IDLE, for 3 consecutive reads; no `accepted` or `rejected` event after the restart, no interlock event, no move. Clearing the bit → `cmd_id` 0. Override switched off afterwards |
 | Live test 1 (section 9): manual override ON, request Pickup, `use_handshake` TRUE | `cmd_id` 6 → `ack_id` 6, `move_state` 3, `fail_reason` 7 within 0.2 s; clearing the bit → `cmd_id` 0, `ack_id` 0, IDLE within 0.2 s. No motion. Pi event: `handshake rejected cmd_id 6 … reason 7`. Override switched off afterwards. The PLC is expected to have raised Fault21; reset with the HMI Reset button |
