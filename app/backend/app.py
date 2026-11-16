@@ -1217,6 +1217,24 @@ def _apply_auto_move_gate(reason: Any) -> None:
                   severity=SEVERITY_INFO, previous_reason=prev)
 
 
+def _plc_handshake_status() -> Dict[str, int]:
+    """Informational move state for DB125.HS (phase 1).
+
+    The Pi publishes this but does NOT acknowledge any cmd_id yet (ack_id stays 0),
+    so the PLC ignores it. MOVING while an auto-move target is in flight, else IDLE.
+    DONE / FAILED and fail_reason arrive with the cmd_id handshake itself.
+    """
+    from plc_handshake import MOVE_IDLE, MOVE_MOVING, FAIL_NONE
+    moving = bool(plc_auto_backend_state.get('active_target_key')) or bool(plc_auto_backend_state.get('move_in_flight'))
+    speed = 0
+    if moving:
+        try:
+            speed = int(_clamp_speed(float((get_plc_cache() or {}).get('db125_speed') or 1500)))
+        except (TypeError, ValueError):
+            speed = 0
+    return {'move_state': MOVE_MOVING if moving else MOVE_IDLE, 'fail_reason': FAIL_NONE, 'speed_used': speed}
+
+
 def _manual_override_remaining_seconds() -> int:
     """Return remaining backend manual-override time in whole seconds."""
     return max(0, int(math.ceil(float(plc_manual_override_state.get('until') or 0.0) - time.time())))
@@ -2653,6 +2671,7 @@ def init_clients():
             db125_config=get_robot_db_config(config)
         )
         plc_worker.robot_connected_provider = lambda: bool(robot_arm_bridge_state.get('connected'))
+        plc_worker.handshake_status_provider = _plc_handshake_status
         # USB camera connected = OpenCV VideoCapture is open. PoE-camera probe
         # thread is no longer started while the USB pipeline owns vision.
         # start_poe_camera_probe_thread()

@@ -28,6 +28,7 @@ except Exception:  # pragma: no cover — keep worker importable if module missi
     SEVERITY_WARN = 'warn'
 import snap7
 from snap7.util import get_bool, get_int, get_real, set_bool, set_real
+import plc_handshake
 
 logger = logging.getLogger(__name__)
 
@@ -304,6 +305,14 @@ class PLCWorker:
         # Called with no args whenever the PLC reconnects after a dropout
         self.on_plc_reconnect = None
         self.robot_connected_provider = None
+        # DB125.HS handshake block (bytes 32..64): heartbeat + interface version.
+        # Optional callable returning {'move_state', 'fail_reason', 'speed_used'};
+        # without one the block publishes IDLE / no fault / speed 0.
+        self.handshake_status_provider = None
+        self._hs_publisher = plc_handshake.HandshakeStatusPublisher()
+        self._hs_available = False          # False until the PLC DB is big enough to hold HS
+        self._hs_next_probe = 0.0           # monotonic time of the next probe while unavailable
+        self._hs_last_read = 0.0
         # Optional callable: returns True/False for camera reachability.
         # When set, overrides the legacy USB-camera isOpened() check below —
         # the production camera is the PoE CAM-W, not a local USB device.
@@ -804,6 +813,7 @@ class PLCWorker:
 
                 # Fire reconnect callback on False→True transition
                 if not _prev_plc_connected:
+                    self._hs_next_probe = 0.0   # re-probe DB125.HS right away after a reconnect
                     log_event('plc', 'plc_connected',
                               f'PLC reachable at {self.plc_ip}',
                               severity=SEVERITY_INFO, ip=self.plc_ip, rack=self.rack, slot=self.slot)
@@ -845,6 +855,7 @@ class PLCWorker:
                 # 3. UPDATE CAMERA/ROBOT CONNECTED STATUS
                 self._update_camera_connected()
                 self._update_robot_connected()
+                self._update_handshake()
                 _t_connstat_done = time.perf_counter()
 
                 # 3b. RAW I/O snapshot — throttled, just for display.
@@ -1107,6 +1118,58 @@ class PLCWorker:
 
         except Exception as e:
             logger.debug(f"Error updating robot connected status: {e}")
+
+    def _update_handshake(self):
+        """Publish the Pi heartbeat and interface version to DB125.HS (bytes 34..45)
+        and mirror the HS block into the cache as db125_hs_*.
+
+        Throttled to the heartbeat interval. If the PLC's DB125 is still the old
+        32-byte layout the read fails; we back off 30 s and carry on, so an
+        un-updated PLC program is never disturbed. The Pi only ever writes
+        bytes 34..45, never the PLC-owned cmd_id / plc_heartbeat / use_handshake.
+        """
+        now = time.monotonic()
+        if not self._hs_available and now < self._hs_next_probe:
+            return
+        if self._hs_available and (now - self._hs_last_read) < plc_handshake.HEARTBEAT_INTERVAL_S:
+            return
+        self._hs_last_read = now
+        try:
+            hs = plc_handshake.parse_block(
+                self.client.db_read(self.robot_db_number, plc_handshake.HS_OFFSET, plc_handshake.HS_READ_LEN))
+        except Exception as e:
+            if self._hs_available:
+                logger.info(f"DB{self.robot_db_number}.HS not readable ({e}); handshake publishing paused")
+                with self.cache_lock:
+                    self.cache['db125_hs_available'] = False
+            self._hs_available = False
+            self._hs_next_probe = now + 30.0
+            return
+
+        if not self._hs_available:
+            logger.info(f"DB{self.robot_db_number}.HS found; publishing heartbeat (interface v{plc_handshake.IF_VERSION})")
+        self._hs_available = True
+        with self.cache_lock:
+            self.cache['db125_hs_available'] = True
+            for key, value in hs.items():
+                self.cache[f'db125_hs_{key}'] = value
+
+        status = {}
+        provider = self.handshake_status_provider
+        if callable(provider):
+            try:
+                status = provider() or {}
+            except Exception as e:
+                logger.debug(f"handshake status provider error: {e}")
+        block = self._hs_publisher.next_block(
+            move_state=int(status.get('move_state', plc_handshake.MOVE_IDLE)),
+            fail_reason=int(status.get('fail_reason', plc_handshake.FAIL_NONE)),
+            speed_used=int(status.get('speed_used', 0)),
+            ack_id=0,  # phase 1: never ack, so the PLC's FAILED/ack checks stay inert
+        )
+        if block is not None:
+            self.queue_write(self.robot_db_number, plc_handshake.STATUS_OFFSET,
+                             bytearray(block), f"HS heartbeat={self._hs_publisher.heartbeat}")
 
     def _process_vision_handshake(self):
         """
