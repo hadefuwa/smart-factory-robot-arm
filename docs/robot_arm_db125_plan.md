@@ -209,7 +209,16 @@ Rollout order:
   and the acknowledged-failure path have passed on the real arm (section 10). Not yet exercised on
   hardware: Pallet / Quarantine run to DONE, E-stop mid-move (unit tested only), the TIMEOUT / STALLED /
   COLLISION failure codes, and a full sorting cycle driven by FB19.
-- **Abort does not stop the leg in flight.** Clearing the station bit (`cmd_id` 0) resets the
+- **The PLC's XYZ positions are wrong; the Pi's taught positions are the correct ones** (owner,
+  2026-11-16). This is one of the reasons for improving DB125. Today the Pi already ignores the PLC's
+  XYZ for Home and plans its own routes from `taught_positions` (`config.json`, `robot_arm`); the PLC's
+  `Pickup_Location`, `Pallet.Home` / per-cube offsets, `Quarantine_Location` and the (40, 260, 350)
+  Home are not authoritative. Candidate redesign (not started): the PLC sends a **station id** (and a
+  pallet slot index) instead of XYZ, the Pi resolves it from its taught positions, and the Pi
+  publishes the taught positions it uses to DB125 for display. Until then FB8 / FB9 still write XYZ
+  that the Pi mostly overrides, except pallet cell offsets, which the Pi adds to its taught pallet.
+- **Abort stops the leg in flight (fixed, pending live test).** Before this change clearing the
+  station bit did not stop the leg already sent to the bridge: the arm finished it. Clearing the station bit (`cmd_id` 0) resets the
   handshake and stops further route legs, but the leg already sent to the bridge (`executeLinearMove`)
   keeps running to its waypoint. The bridge has an `abortLinearPath` command (`server.js`); sending it
   on abort and on failures would make `cmd_id = 0` a true stop. Not done yet; motion-affecting change,

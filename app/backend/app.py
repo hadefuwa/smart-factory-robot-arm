@@ -1285,6 +1285,28 @@ def _route_complete() -> bool:
     return bool(route) and route['idx'] >= len(route['waypoints'])
 
 
+def _abort_arm_path(reason: str) -> None:
+    """Stop the arm's linear path that is in flight: the bridge stops sending waypoints, the
+    servos hold the last goal and torque stays ON. Clearing the PLC's station bit only stops
+    the Pi sending further route legs; without this the leg already sent kept running
+    (seen 2026-11-16). Never use stopAllJoints for this: it cuts torque and the arm drops.
+
+    Must NOT be called while holding robot_arm_bridge_lock (it is not re-entrant);
+    code that is inside that lock sets plc_auto_backend_state['abort_path'] instead."""
+    plc_auto_backend_state['abort_path'] = False
+    try:
+        with robot_arm_bridge_lock:
+            ws = robot_arm_bridge_state.get('ws')
+            if not (ws and robot_arm_bridge_state.get('connected')):
+                return
+            ws.settimeout(3)
+            resp = send_robot_arm_command({'command': 'abortLinearPath'})
+        log_event('handshake', 'path_aborted', f'arm path aborted ({reason})',
+                  severity=SEVERITY_INFO, reason=reason, response=(resp or {}).get('type'))
+    except Exception as e:
+        logger.warning('abortLinearPath failed (%s): %s', reason, e)
+
+
 def _hs_update(cache: Dict[str, Any]) -> None:
     """Feed the PLC's cmd_id to the handshake machine (handshake mode only).
     Bookkeeping and logging only: it never moves the arm, and the caller keeps
@@ -1292,7 +1314,12 @@ def _hs_update(cache: Dict[str, Any]) -> None:
     m = plc_handshake_machine
     blocker = _hs_blocker(cache)
     cmd_id = cache.get('db125_hs_cmd_id') or 0
+    was_moving = m.moving
     result = m.on_cmd(cmd_id, _hs_station_count(cache), blocker)
+    if was_moving and result in ('idle', 'accepted', 'rejected'):
+        # The PLC cleared or replaced the command while a move was running: stop the path in
+        # flight (for 'accepted' this must happen BEFORE the new move is sent).
+        _abort_arm_path('PLC cleared or replaced cmd_id' if result == 'idle' else 'new cmd_id supersedes the move')
     if result == 'idle':
         _apply_auto_move_gate('handshake_idle')     # clears route / target, same as the legacy no-command gate
     elif result == 'accepted':
@@ -1310,6 +1337,8 @@ def _hs_fail(reason: int, detail: str = '') -> None:
     """Report the current handshake move as FAILED (no-op unless one is MOVING)."""
     if plc_handshake_machine.fail(reason):
         _reset_auto_move_state()
+        # May be called inside robot_arm_bridge_lock, so only flag it; the next tick sends it.
+        plc_auto_backend_state['abort_path'] = True
         log_event('handshake', 'failed',
                   f'cmd_id {plc_handshake_machine.ack_id} FAILED, reason {reason} ({detail})',
                   severity=SEVERITY_WARN, cmd_id=plc_handshake_machine.ack_id, fail_reason=reason, detail=detail)
@@ -1402,6 +1431,11 @@ def plc_auto_backend_tick():
 
     if plc_auto_backend_state['move_in_flight']:
         return
+
+    # A handshake failure asked for the path in flight to be stopped (flagged because it may
+    # have happened inside the bridge lock). Do it here, outside the lock.
+    if plc_auto_backend_state.get('abort_path'):
+        _abort_arm_path('handshake move failed')
 
     cache = get_plc_cache()
     if not cache or not cache.get('connected', False):

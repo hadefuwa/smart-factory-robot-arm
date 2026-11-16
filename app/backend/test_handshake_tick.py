@@ -21,6 +21,7 @@ except ModuleNotFoundError:
 import app  # noqa: E402
 import plc_handshake as hs  # noqa: E402
 
+ORIG_ABORT_ARM_PATH = app._abort_arm_path      # the real function, kept for its own tests
 CFG = {'robot_arm': {'plc_auto_move_enabled': True, 'plc_handshake_enabled': True}}
 STATIONS = ('home', 'pickup', 'pallet', 'quarantine')
 
@@ -44,7 +45,8 @@ class TickTests(unittest.TestCase):
         app.plc_auto_backend_state.update({
             'last_sent_target_key': None, 'move_in_flight': False, 'last_sent_at': 0.0,
             'active_target_key': None, 'active_target_set_at': 0.0, 'consecutive_errors': 0,
-            'error_backoff_until': 0.0, 'gated_reason': None, 'no_command_since': 0.0, 'route': None})
+            'error_backoff_until': 0.0, 'gated_reason': None, 'no_command_since': 0.0, 'route': None,
+            'abort_path': False})
         app.robot_arm_bridge_state.update({
             'connected': True, 'ws': mock.MagicMock(),
             'last_status': {'joints': [{'joint': 1, 'available': True, 'angleDegrees': 0.0}],
@@ -53,7 +55,12 @@ class TickTests(unittest.TestCase):
         self.cache = make_cache()
         self.ik = mock.MagicMock(return_value={'type': 'moving'})
         self.torque_off = mock.MagicMock()
+        self.events = []                                   # ordered record of ik calls and aborts
+        self.ik.side_effect = lambda *a, **k: (self.events.append('move'), {'type': 'moving'})[1]
+        self.abort = mock.MagicMock(side_effect=lambda reason: (
+            self.events.append('abort'), app.plc_auto_backend_state.__setitem__('abort_path', False)))
         patches = [
+            mock.patch.object(app, '_abort_arm_path', self.abort),
             mock.patch.object(app, 'get_plc_cache', side_effect=lambda: self.cache),
             mock.patch.object(app, 'load_config', side_effect=lambda: CFG),
             mock.patch.object(app, 'log_event'),
@@ -160,6 +167,7 @@ class TickTests(unittest.TestCase):
 
     def test_ik_failure_fails_with_invalid_target_and_is_not_retried(self):
         self.first_look()
+        self.ik.side_effect = None
         self.ik.return_value = {'type': 'ikFailed'}
         snap = self.command(5, 'pickup')
         self.assertEqual((snap['move_state'], snap['fail_reason']),
@@ -178,6 +186,7 @@ class TickTests(unittest.TestCase):
 
     def test_stall_response_fails_with_stalled(self):
         self.first_look()
+        self.ik.side_effect = None
         self.ik.return_value = {'type': 'stall'}
         snap = self.command(7, 'pickup')
         self.assertEqual(snap['fail_reason'], hs.FAIL_STALLED)
@@ -214,6 +223,69 @@ class TickTests(unittest.TestCase):
         self.assertEqual(app._plc_handshake_status()['ack_id'], 1)
         self.cache['db125_hs_use_handshake'] = False
         self.assertEqual(app._plc_handshake_status()['ack_id'], 0)
+
+    # ---- abort: cmd_id 0 / failure must stop the path in flight, not just the route ----
+    def test_clearing_the_bit_mid_move_aborts_the_path(self):
+        self.first_look()
+        self.command(1, 'pickup')
+        self.assertFalse(self.abort.called)
+        snap = self.command(0)
+        self.assertEqual(snap['move_state'], hs.MOVE_IDLE)
+        self.assertEqual(self.abort.call_count, 1)
+
+    def test_idle_ticks_never_abort(self):
+        for _ in range(5):
+            self.tick()
+        self.assertFalse(self.abort.called)
+
+    def test_a_finished_move_is_not_aborted_when_the_bit_clears(self):
+        self.first_look()
+        self.put_arm_at_home()
+        self.command(2, 'home')                       # DONE at once
+        self.command(0)
+        self.assertFalse(self.abort.called)
+
+    def test_a_superseding_command_aborts_the_old_path_before_the_new_move(self):
+        self.first_look()
+        self.command(1, 'pickup')
+        self.events.clear()
+        self.command(2, 'pallet')
+        self.assertEqual(self.events[:2], ['abort', 'move'])
+
+    def test_a_failure_flags_an_abort_that_the_next_tick_sends(self):
+        self.first_look()
+        self.ik.side_effect = None
+        self.ik.return_value = {'type': 'ikFailed'}
+        self.command(5, 'pickup')
+        self.assertTrue(app.plc_auto_backend_state['abort_path'])    # flagged (may be inside the lock)
+        self.assertFalse(self.abort.called)
+        self.tick()
+        self.assertEqual(self.abort.call_count, 1)
+        self.assertFalse(app.plc_auto_backend_state['abort_path'])
+
+    def test_legacy_mode_never_aborts(self):
+        self.cache['db125_hs_use_handshake'] = False
+        self.cache['db125_pickup_command'] = True
+        app.plc_auto_backend_tick()
+        self.cache['db125_pickup_command'] = False
+        app.plc_auto_backend_tick()
+        self.assertFalse(self.abort.called)
+
+    def test_abort_sends_abortLinearPath_and_keeps_torque_on(self):
+        with mock.patch.object(app, 'send_robot_arm_command', return_value={'type': 'success'}) as send:
+            ORIG_ABORT_ARM_PATH('test')
+        send.assert_called_once_with({'command': 'abortLinearPath'})
+        self.assertFalse(self.torque_off.called)
+
+    def test_abort_with_the_bridge_down_does_not_raise(self):
+        app.robot_arm_bridge_state['connected'] = False
+        with mock.patch.object(app, 'send_robot_arm_command') as send:
+            ORIG_ABORT_ARM_PATH('test')
+        self.assertFalse(send.called)
+
+    def test_abort_swallows_a_bridge_error(self):
+        with mock.patch.object(app, 'send_robot_arm_command', side_effect=RuntimeError('lost')):
+            ORIG_ABORT_ARM_PATH('test')              # must not raise into the control loop
 
     # ---- startup: the cache defaults must never cut torque or move the arm (2026-11-16) ----
     def test_startup_cache_defaults_do_not_cut_torque(self):
