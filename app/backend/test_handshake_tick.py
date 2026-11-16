@@ -27,7 +27,7 @@ STATIONS = ('home', 'pickup', 'pallet', 'quarantine')
 
 def make_cache(cmd_id=0, use_handshake=True, safety_ok=True):
     cache = {
-        'connected': True, 'system_safety_ok': safety_ok,
+        'connected': True, 'system_safety_ok': safety_ok, 'last_update': 1.0,
         'db125_target_x': 206, 'db125_target_y': 4, 'db125_target_z': 237,
         'db125_speed': 100,
         'db125_hs_available': True, 'db125_hs_use_handshake': use_handshake,
@@ -214,6 +214,27 @@ class TickTests(unittest.TestCase):
         self.assertEqual(app._plc_handshake_status()['ack_id'], 1)
         self.cache['db125_hs_use_handshake'] = False
         self.assertEqual(app._plc_handshake_status()['ack_id'], 0)
+
+    # ---- startup: the cache defaults must never cut torque or move the arm (2026-11-16) ----
+    def test_startup_cache_defaults_do_not_cut_torque(self):
+        # worker has marked the PLC connected but has not completed a read yet:
+        # safety_ok is still its default False and last_update is 0
+        self.cache.update({'last_update': 0.0, 'system_safety_ok': False})
+        for _ in range(5):
+            app.plc_auto_backend_tick()
+        self.assertFalse(self.torque_off.called)
+        self.assertFalse(self.ik.called)
+
+    def test_a_real_estop_after_the_first_read_still_cuts_torque(self):
+        self.cache.update({'last_update': 5.0, 'system_safety_ok': False})
+        app.plc_auto_backend_tick()
+        self.assertTrue(self.torque_off.called)
+
+    def test_cache_ready_only_after_a_completed_read(self):
+        self.assertFalse(app._plc_cache_ready({'last_update': 0.0}))
+        self.assertFalse(app._plc_cache_ready({}))
+        self.assertFalse(app._plc_cache_ready(None))
+        self.assertTrue(app._plc_cache_ready({'last_update': 123.4}))
 
     # ---- startup: a stale target in DB125 must never move the arm (2026-11-16 bug) ----
     def test_no_station_bit_after_startup_never_moves_even_inside_the_grace_window(self):

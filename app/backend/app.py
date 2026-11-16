@@ -1356,11 +1356,27 @@ def _manual_override_active() -> bool:
     return _manual_override_remaining_seconds() > 0
 
 
+def _plc_cache_ready(cache) -> bool:
+    """True once the PLC worker has completed at least one full read of the PLC DBs.
+
+    The worker marks the cache `connected` as soon as the socket is up, BEFORE the
+    first read, and the cache starts with system_safety_ok = False. Acting on that
+    default read as an E-stop: every Pi service start cut the arm's torque in its
+    first second and the arm dropped (2026-11-16, 16:10:24). Safety and motion
+    decisions must wait for real data.
+    """
+    try:
+        return bool(cache) and float(cache.get('last_update') or 0.0) > 0.0
+    except (TypeError, ValueError):
+        return False
+
+
 def _estop_cancels_manual_control(cache) -> None:
     """E-stop (PLC system_safety_ok FALSE) must win over the page: end Manual Override, stop any
     Positions route / Cycle All that is running, and cut torque. Previously the override check
     returned before the safety check, so with Manual Override on the E-stop did nothing."""
-    if not cache or not cache.get('connected', False) or bool(cache.get('system_safety_ok', False)):
+    if (not cache or not cache.get('connected', False) or not _plc_cache_ready(cache)
+            or bool(cache.get('system_safety_ok', False))):
         return
     if _manual_override_active():
         plc_manual_override_state['until'] = 0.0
@@ -1389,6 +1405,9 @@ def plc_auto_backend_tick():
 
     cache = get_plc_cache()
     if not cache or not cache.get('connected', False):
+        return
+    # No decisions (safety, torque, motion) on the cache's startup defaults.
+    if not _plc_cache_ready(cache):
         return
 
     # cmd_id handshake (only while the PLC has use_handshake on). Bookkeeping here,
