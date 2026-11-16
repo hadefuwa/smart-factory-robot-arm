@@ -241,3 +241,46 @@ bits are written from the Pi with snap7 (see section 6). Always leave them clear
 6. **E-stop mid-move.** Expect FAILED / 5, torque off as before.
 7. Only then set `use_handshake` TRUE in the PLC (a one-line change to make permanent, or a TIA
    watch-table modify) and run a normal sorting cycle.
+
+(Note: on 2026-11-16 the user had already set `use_handshake` TRUE before these tests ran; see section 10.)
+
+## 10. Incident log and results, 2026-11-16 (afternoon)
+
+### Two Pi startup bugs found (both existed before this work; Claude's deploys triggered them)
+Each `scripts/deploy-to-pi.sh` restarts `smart-factory.service`, and every restart did this:
+
+1. **Stale-target move.** The 1 s "no command" grace period (meant to protect a move already in
+   flight from a momentary gap between PLC steps) also let the first ticks after a start through, so
+   the arm was driven toward whatever target was left in DB125, planned "from (0,0,0)" with no
+   lift or home hop. Seen at 15:29:37 (to 40,260,350) and 16:05:52 (to 196,109,185, the pickup
+   position). **Fixed** in `_auto_move_gate_reason`: the grace now only applies when a route or
+   target is actually in flight (commit `2380833`, 3 tests).
+2. **Torque cut on startup defaults.** The PLC cache is marked `connected` before the first read
+   completes and starts with `system_safety_ok = False`, so the first tick read it as an E-stop and
+   sent `setTorqueAll(false)`. Seen at 15:29:35 and 16:10:24 (`interlock_triggered`). At 16:10:24
+   **the arm lost torque and crashed.** **Fixed** with `_plc_cache_ready`: safety and motion decisions
+   wait for a completed PLC read; a real E-stop after the first read still cuts torque (commit
+   `30add19`, 3 tests). Verified live: the 16:12:02 restart logged no `interlock_triggered` and no
+   move. Nothing re-enables torque after a cut; that stays a manual step.
+
+Lesson: the note "a restart briefly interrupts the control loops" understated this. Until both fixes
+were deployed, a deploy could move the arm and drop it. Keep the arm clear and supported for any
+restart of an older build.
+
+### State at the end of the session
+- `use_handshake` was found already TRUE in the PLC (set by the user, not by Claude): the Pi is in
+  handshake mode. Claude did not write that bit.
+- The arm is down with torque off after the crash. **Not re-enabled by Claude.** The user must check
+  the arm and restore torque before any real-move test.
+
+### Test results
+| Test | Result |
+|---|---|
+| Offline: `test_plc_handshake`, `test_handshake_tick` | 53 pass (also run on the Pi) |
+| Restart after the fixes (16:12:02) | No torque-off, no move, service active |
+| Live test 1 (section 9): manual override ON, request Pickup, `use_handshake` TRUE | `cmd_id` 6 → `ack_id` 6, `move_state` 3, `fail_reason` 7 within 0.2 s; clearing the bit → `cmd_id` 0, `ack_id` 0, IDLE within 0.2 s. No motion. Pi event: `handshake rejected cmd_id 6 … reason 7`. Override switched off afterwards. The PLC is expected to have raised Fault21; reset with the HMI Reset button |
+
+### Not run (needs the arm repaired and a person at it)
+Live tests 2 (Home DONE; the arm was not at home), 3 (stale command across a restart), 4 (real move),
+5 (abort mid-move), 6 (E-stop mid-move). Do not run 4-6 until torque is restored and the arm is
+confirmed healthy.
