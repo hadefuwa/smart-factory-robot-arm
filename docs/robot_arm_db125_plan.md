@@ -311,3 +311,52 @@ restart of an older build.
 Live tests 2 (Home DONE; the arm was not at home), 3 (stale command across a restart), 4 (real move),
 5 (abort mid-move), 6 (E-stop mid-move). Do not run 4-6 until torque is restored and the arm is
 confirmed healthy.
+(Superseded later the same day: tests 2/4/5 were run, see the results table above; E-stop mid-move
+remains unit-tested only.)
+
+## 11. Plan: make an abort hold the arm in place (not started)
+
+Problem (test 5b): `abortLinearPath` stops the waypoint stream, but the servos keep travelling to the
+goal already commanded ahead of them: about 95 mm / ~1 s at 100 mm/s.
+
+What the code shows:
+- `server.js` `abortLinearPath` only sets `linearPathRunning = false`; it never rewrites the goals.
+- Each path waypoint is a `moveJointsBatch` that writes every joint's goal. The last goal written
+  stays in the servos, so they run on to it.
+- The bridge's `moveJoint` command takes ~11-13 ms per joint (bridge log), reads back the servo, and
+  writes a goal with torque left on. Status angles use the same convention as `moveJoint` (checked
+  with the J1 torque-on hold: -6.9° in, -6.9° out).
+- The bridge's torque heartbeat (`TORQUE_WATCHDOG_HEARTBEAT_MS` = 700) keeps the servos enabled. If the
+  bridge process stops, the servos self-disable after about 1 s and **the arm drops**.
+
+### Option A (recommended first): Pi-side hold, no bridge restart
+In `_abort_arm_path` (`app.py`), right after `abortLinearPath` succeeds, send `moveJoint` for each
+available joint with its present angle (from the freshest bridge status, ~45 ms old) as the goal, at a
+moderate speed, back to back in one lock hold (~6 x 13 ms). Expected: the coast drops from ~1 s to
+roughly 0.15-0.25 s (a few cm at most).
+- Config: `robot_arm.abort_hold_enabled` (default true), `robot_arm.abort_hold_speed_steps_per_sec`
+  (start at 300).
+- Skip the hold when a collision latch is set or torque is off (the bridge already stopped everything).
+- Failures are logged and swallowed; never raise into the control loop; never touch torque.
+- Known limits: the angles are ~45 ms old (a few mm), and a waypoint batch already queued in the
+  bridge worker could still land after the hold (one waypoint at most, since the stream is paced).
+- Tests (offline): hold follows abort in order; six `moveJoint` calls with the present angles;
+  unavailable joints skipped; collision latch or torque off skips it; a bridge error is swallowed;
+  legacy mode untouched. Then the live test below.
+
+### Option B (only if A is not enough): bridge-side `holdPosition`
+New command in `servoWorker.js`: read each joint's present angle (`getAngle`) and write it as the
+goal, called from `abortLinearPath` in `server.js`. Faster and exactly ordered after the path stream,
+but it needs a restart of `robotarmv3-pi.service`, and **that restart drops the arm** (see above).
+Procedure if ever needed: park or support the arm first, restart, then turn torque on joint by joint
+at the present angle (as done on 2026-11-16, expect small shifts if goals are stale).
+
+### Live test (arm clear, someone present, `use_handshake` TRUE)
+1. Repeat test 5b: Pallet from Home, clear the station bit 1.6 s into MOVING; record z at the moment
+   of the clear and the final z. Pass: coast under about 20 mm (it was 95), torque still on, no
+   collision, arm holds without sagging for 10 s.
+2. Abort from a Pickup leg and from a Home leg (different directions, different loads).
+3. Supersede a running move with a new `cmd_id` (the old path must stop before the new one starts).
+4. Return Home with `cmd_id` and confirm DONE.
+Only `smart-factory.service` restarts for deploys of this change (safe since the 2026-11-16 startup
+fixes). Never restart `robotarmv3-pi.service` while the arm has torque on and is not supported.
