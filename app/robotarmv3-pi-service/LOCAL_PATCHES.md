@@ -82,3 +82,19 @@ on the descent to Inspection the big joint (J2) arrived in 0.5 s while J5 and J3
 
 Both limits can be changed without editing code: set `LINEAR_MAX_JOINT_DEG_PER_SEC` / `LINEAR_SETTLE_DEG_PER_SEC` in the service environment.
 Re-apply after merging Ben's `server.js`, `servoWorker.js` and `robotArmST3215.js`. First live results (2026-11-11, same day) are in `docs/FOR_BEN_linear-path-speed-fix.md`.
+
+## abortLinearPath also drops the queued path waypoint (2026-11-16)
+
+The PLC handshake can abort a running move (`cmd_id` 0). `abortLinearPath` used to set only `linearPathRunning = false`, so the
+newest waypoint still waiting in the worker's `pendingImmediateMoves` was written afterwards and the arm ran on to it
+(133 mm measured). A hold written with `moveJoint` could not stop that, because the drain order lists the per-joint slots
+(`'1'`..`'6'`) before `LINEAR_BATCH_KEY`, so the stale waypoint was processed last and overwrote the hold.
+
+| File | Change |
+|---|---|
+| `server.js` `abortLinearPath` | Also sends the worker `{ type: 'immediateBusCommand', command: 'dropLinearBatch' }`. |
+| `servoWorker.js` `scheduleImmediateCommand` | New `dropLinearBatch`: `delete pendingImmediateMoves[LINEAR_BATCH_KEY]`, nothing else (no torque change, no joint writes). |
+
+The Flask backend (`app.py`, `_abort_arm_path` / `_hold_arm_in_place`) then writes each joint's present angle as its goal.
+Re-apply after merging Ben's `server.js` and `servoWorker.js`. Restarting `robotarmv3-pi.service` drops an unsupported arm
+(the torque heartbeat stops and the servos self-disable after about 1 s): support or park the arm first.

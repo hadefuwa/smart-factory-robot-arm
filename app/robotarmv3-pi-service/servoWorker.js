@@ -801,6 +801,15 @@ function clearAllServoPendingTransactions() {
 }
 
 function scheduleImmediateCommand(msg) {
+    // LOCAL PATCH (SF2): abortLinearPath. The path stream has stopped, but the newest waypoint may
+    // still be waiting in this queue. Drain order lists the per-joint slots ('1'..'6') BEFORE
+    // LINEAR_BATCH_KEY, so without this a hold written with moveJoint was processed first and then
+    // overwritten by that stale waypoint, and the arm surged on to it (133 mm, 2026-11-16).
+    // Drops only the waypoint: no torque change, no joint writes.
+    if (msg.command === 'dropLinearBatch') {
+        delete pendingImmediateMoves[LINEAR_BATCH_KEY];
+        return;
+    }
     // A stop must win over anything still queued: drop pending moves and
     // linear waypoints first, otherwise one could be sent after the stop
     // and re-enable torque.

@@ -1135,6 +1135,9 @@ async function handleCommand(ws, data) {
         case 'abortLinearPath': {
             linearPathRunning  = false;
             linearPathClientWs = null;
+            // LOCAL PATCH (SF2): also drop the newest path waypoint still queued in the worker, or it
+            // is written after the abort and the arm runs on to it (see servoWorker.js, dropLinearBatch).
+            if (servoWorker) servoWorker.send({ type: 'immediateBusCommand', command: 'dropLinearBatch' });
             updateLed();
             sendResponse({ type: 'success', message: 'Linear path aborted' });
             break;
