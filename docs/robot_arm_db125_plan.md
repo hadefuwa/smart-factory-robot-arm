@@ -504,3 +504,25 @@ silent. The Pi decides arrival (route's last point within the arrival tolerance,
 for Home); the PLC never measures it. `Robot_UDT` members got plain-English comments (no offsets or start
 values changed; `Robot_DB` start values checked after the import: Speed 100, default target kept,
 `Handshake.use_handshake` start value TRUE as set by the owner). The Pi writes none of these flags.
+
+## 13. End_Effector: one PLC bit for the gripper or the plunger head (2026-11-16, evening)
+
+Owner's rule: the Pi already has open and closed commands; the gripper is open when the bit is 0 and closed
+when it is 1; the pneumatic head is off at 0 and suction on at 1; both fire the same way from the PLC.
+
+- **PLC bit:** `"Robot_DB".IO.Commands.End_Effector` (DBX22.5). **Status back:** `Status.Plunger_Active`
+  (DBX0.7), written by the Pi, TRUE while the tool is holding. TIA comments updated in `Robot_UDT`.
+- **Pi (commit `67f35ce`, deployed; 105 offline tests):** `plc_end_effector.py` + a thread in `app.py`
+  (`plc_end_effector_tick`). It asks the tool what is fitted (`getEndTool`, register 3): type 2 servo gripper ->
+  `toolSetServoEnabledAndAngle` with the calibrated Closed (hold) / Open (release) angle from
+  `robot_arm.gripper`; type 1 pneumatic -> `toolSetPwm` pump PWM1 duty 80 + valve PWM2 duty 255 on (hold), all
+  off (release), the pendant's own values. Unassigned / pen tools are ignored and logged.
+- **Behaviour:** only changes fire. The first sample after a Pi start, a PLC reconnect, or the end of the web
+  page's manual override just synchronises, so a restart never moves the tool. A refused command is retried
+  3 times then dropped until the bit changes. Its own thread, so slow tool writes (up to ~1 s) never delay the
+  50 ms motion loop. Kill switch `robot_arm.plc_end_effector_enabled` (default true). The Pi follows the bit even
+  on E-stop (FB19 State 0 clears it, so the PLC stays in charge).
+- **Live test:** fitted tool = servo gripper, calibration closed 0 deg / open 180 deg. Setting the bit 1 then 0:
+  events `gripper HOLD` then `gripper RELEASE`, `Plunger_Active` followed (the owner confirmed the gripper moved).
+- **Not yet tested:** the pneumatic (vacuum) head, because it is not fitted. Its path is unit-tested only.
+- **Open:** the gripper's live calibration (0 / 180) is the full servo travel; check it is what the gripper needs.
