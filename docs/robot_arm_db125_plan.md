@@ -278,6 +278,7 @@ restart of an older build.
 |---|---|
 | Offline: `test_plc_handshake`, `test_handshake_tick` | 53 pass (also run on the Pi) |
 | Restart after the fixes (16:12:02) | No torque-off, no move, service active |
+| Live test 4a (REAL move: Home via `cmd_id`; 16:46, torque on, override off, `use_handshake` TRUE) | `cmd_id` 8 → `ack_id` 8, MOVING, `speed_used` 100 within 0.4 s; arm went from (90, 0, 22) to (173.0, 13.9, 83.7), the Pi's taught home (172.1, 15.8, 82.5); DONE at 4.0 s. Max servo load 17 %, no collision. Clearing the bit → everything back to 0 and IDLE. Pi events: `accepted`, `route_planned home: 1 waypoint`, `done`. Note the Home route is one straight line from a low pose (no lift waypoint) |
 | Live test 3 (stale command across a restart; 16:38, override on, arm torque off) | Pickup held, `cmd_id` 7 acked (FAILED/7). After `systemctl restart smart-factory`, with `cmd_id` 7 still held: `ack_id` stayed 0, IDLE, for 3 consecutive reads; no `accepted` or `rejected` event after the restart, no interlock event, no move. Clearing the bit → `cmd_id` 0. Override switched off afterwards |
 | Live test 1 (section 9): manual override ON, request Pickup, `use_handshake` TRUE | `cmd_id` 6 → `ack_id` 6, `move_state` 3, `fail_reason` 7 within 0.2 s; clearing the bit → `cmd_id` 0, `ack_id` 0, IDLE within 0.2 s. No motion. Pi event: `handshake rejected cmd_id 6 … reason 7`. Override switched off afterwards. The PLC is expected to have raised Fault21; reset with the HMI Reset button |
 
