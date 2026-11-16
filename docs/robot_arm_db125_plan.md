@@ -494,3 +494,13 @@ timeout and a Robot_Enable / handshake-alive fallback) instead of on `Startup_Co
 wait for it so the sequence cannot start before the arm is home; or (Pi) once a Home has started, let it
 finish even if the bit drops. The PLC option fixes the cause; the Pi option is a stop-gap that removes the
 PLC's ability to cancel a Home.
+
+### Arrival booleans (2026-11-16, late)
+The owner deleted FB8 NW1-4 (the old position-window logic) and wants clear booleans for beginners. FB11
+(`SF2_V0.7.100`, compiled, not saved or downloaded) now writes `Busy`, `Move_Complete`, `At_Home`,
+`At_Pickup_Position`, `At_Pallet_Position`, `At_Quarantine_Position` every scan from the Pi's `move_state`
+(MOVING / DONE) and `ack_id = cmd_id`, and writes them all FALSE when the handshake is off or the Pi is
+silent. The Pi decides arrival (route's last point within the arrival tolerance, or all joints within 3 deg
+for Home); the PLC never measures it. `Robot_UDT` members got plain-English comments (no offsets or start
+values changed; `Robot_DB` start values checked after the import: Speed 100, default target kept,
+`Handshake.use_handshake` start value TRUE as set by the owner). The Pi writes none of these flags.
