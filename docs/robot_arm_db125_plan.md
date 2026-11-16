@@ -344,6 +344,28 @@ roughly 0.15-0.25 s (a few cm at most).
   unavailable joints skipped; collision latch or torque off skips it; a bridge error is swallowed;
   legacy mode untouched. Then the live test below.
 
+### Result of building Option A (2026-11-16 16:58, commit `106fb98`): it does NOT work on its own
+Live test: Pallet from Home, bit cleared 1.5 s into MOVING. The hold ran (`path_aborted ... 6 joint(s)
+held in place`, torque on, no collision) but the arm still travelled **133 mm** after the clear (95 mm
+before the hold existed; different abort point, so not comparable, but certainly not fixed). The arm
+paused for ~0.5 s, then accelerated (about 280 mm/s) to z ≈ 242 and stopped there.
+
+**Root cause (read from `servoWorker.js`):** `scheduleImmediateCommand` keeps pending writes in
+`pendingImmediateMoves`: one slot per joint (`'1'`..`'6'`) plus one slot `LINEAR_BATCH_KEY` for the
+newest path waypoint. `drainImmediateMoveQueue` takes the first key, and JavaScript lists integer-like
+keys before string keys, so **a hold written with `moveJoint` is processed first and the path's
+pending waypoint is processed after it and overwrites it.** Only `stopJoint` deletes
+`LINEAR_BATCH_KEY` (and it switches that joint's torque off). The bus is far behind the stream (the
+bridge log shows e.g. "4 of 49 waypoints delivered"), so the surviving waypoint is well ahead of
+the arm, hence the late surge.
+
+**So the fix has to be in the bridge:** make `abortLinearPath` also drop the pending linear waypoint
+in the worker (new worker message; `delete pendingImmediateMoves[LINEAR_BATCH_KEY]`). With that, the
+Pi-side hold above works as built, because nothing is left to overwrite it. Alternatively put the hold
+in the worker too (Option B below). Either way it is a `server.js` + `servoWorker.js` change and needs
+the bridge restart, so **the arm must be parked/supported first**. A Pi-only workaround (hold twice,
+~0.25 s apart) could shrink the surge but is a hack and unproven.
+
 ### Option B (only if A is not enough): bridge-side `holdPosition`
 New command in `servoWorker.js`: read each joint's present angle (`getAngle`) and write it as the
 goal, called from `abortLinearPath` in `server.js`. Faster and exactly ordered after the path stream,
