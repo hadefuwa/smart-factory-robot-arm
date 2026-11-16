@@ -217,7 +217,7 @@ Rollout order:
   pallet slot index) instead of XYZ, the Pi resolves it from its taught positions, and the Pi
   publishes the taught positions it uses to DB125 for display. Until then FB8 / FB9 still write XYZ
   that the Pi mostly overrides, except pallet cell offsets, which the Pi adds to its taught pallet.
-- **Abort stops the path, but the arm still coasts ~95 mm.** Before this change clearing the
+- **RESOLVED 2026-11-16 (section 11): abort now stops the arm within 2-11 mm.** History: before this change clearing the
   station bit did not stop the leg already sent to the bridge: the arm finished it. Now
   `abortLinearPath` stops the waypoint stream (live-tested, test 5b), but the servos still travel on
   to the goal that was already commanded ahead of them. A true stop would write each joint's
@@ -366,7 +366,21 @@ in the worker too (Option B below). Either way it is a `server.js` + `servoWorke
 the bridge restart, so **the arm must be parked/supported first**. A Pi-only workaround (hold twice,
 ~0.25 s apart) could shrink the surge but is a hack and unproven.
 
-### Option B (only if A is not enough): bridge-side `holdPosition`
+### Result after the bridge fix (2026-11-16 17:08, commit `2553c73`): the abort is now a real stop
+`abortLinearPath` now also sends the worker `dropLinearBatch` (see `LOCAL_PATCHES.md`). The bridge
+service was restarted for it; the arm stayed at Home and torque came straight back on, nothing dropped.
+
+| Live test (arm clear, `use_handshake` TRUE) | Result |
+|---|---|
+| Abort a Pallet move 1.5 s into MOVING | **Coast 1.7 mm** (was 133 mm with the Pi-only hold, ~95 mm with no hold). Drift over the next 2 s: 0.7 mm. Handshake back to 0/0/IDLE, torque on, no collision. Event: `path_aborted ... 6 joint(s) held in place` |
+| Abort a Pickup move 3 s in (second leg, arm travelling fast) | **Coast 11 mm**, drift 0.0 mm, handshake IDLE, torque on |
+| Replace a running Pallet move with Home (new `cmd_id`, no gap) | Events in order: `path_aborted (new cmd_id supersedes the move)`, `accepted cmd_id 19`, `route_planned home from (157,49,155)` (the arm's real position), then `done`; `ack_id` followed 18 → 19; arm finished at (171.2, 15.5, 80.7) = taught home |
+
+So `cmd_id = 0`, a superseding `cmd_id`, and a failure all stop the arm where it is, with torque on.
+Still not live-tested: abort after an E-stop (torque is cut there anyway), and the abort during the
+very first moments of a path.
+
+### Option B (not needed now): bridge-side `holdPosition`
 New command in `servoWorker.js`: read each joint's present angle (`getAngle`) and write it as the
 goal, called from `abortLinearPath` in `server.js`. Faster and exactly ordered after the path stream,
 but it needs a restart of `robotarmv3-pi.service`, and **that restart drops the arm** (see above).
