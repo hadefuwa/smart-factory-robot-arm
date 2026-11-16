@@ -28,6 +28,8 @@ from datetime import datetime
 import struct
 import snap7.util
 import plc_integration
+from plc_integration import queue_plunger_active
+import plc_end_effector as _plc_ee
 from plc_integration import init_plc_worker, PLCClientCompatWrapper, get_plc_cache, queue_vision_result, queue_invalid_target, queue_robot_status, queue_robot_faults, queue_robot_position, queue_cube_detection_bits, queue_defect_detected, get_plc_io_snapshot, write_main_db_bit
 from event_logger import log_event, read_recent_events, SEVERITY_INFO, SEVERITY_WARN, SEVERITY_ERROR
 from camera_service import CameraService
@@ -1926,6 +1928,109 @@ def start_plc_auto_move_thread():
     logger.info('PLC auto-move background thread started')
 
 
+# ---------------------------------------------------------------------------
+# PLC End_Effector bit -> the arm's tool (gripper or vacuum plunger). See plc_end_effector.py.
+#   End_Effector TRUE = HOLD (gripper closed / vacuum on), FALSE = RELEASE (gripper open / vacuum off).
+# Runs in its own thread because tool commands are slow (up to ~1 s each) and must not delay the
+# 50 ms motion loop.
+# ---------------------------------------------------------------------------
+plc_end_effector_watcher = _plc_ee.EndEffectorWatcher()
+_end_effector_log_at = {'unsupported': 0.0, 'failed': 0.0}
+_end_effector_state = {'drivable': True}     # False while the fitted tool cannot be driven (pen / none)
+
+
+def _end_effector_enabled() -> bool:
+    """config robot_arm.plc_end_effector_enabled (default true) = the kill switch for this feature."""
+    try:
+        return bool((load_config().get('robot_arm') or {}).get('plc_end_effector_enabled', True))
+    except (TypeError, ValueError):
+        return True
+
+
+def _drive_end_tool(hold: bool):
+    """Set the fitted end tool to HOLD (True) or RELEASE (False). Returns True on success, False if the
+    bridge refused or is unreachable, None if the fitted tool cannot be driven from the PLC bit
+    (unassigned / pen / no tool): not an error worth retrying."""
+    with robot_arm_bridge_lock:
+        ws = robot_arm_bridge_state.get('ws')
+        if not (ws and robot_arm_bridge_state.get('connected')):
+            return False
+        ws.settimeout(10)
+        try:
+            info = send_robot_arm_command({'command': 'getEndTool'}) or {}
+            tool_type = int(info.get('toolTypeId', 0)) if info.get('present') else _plc_ee.TOOL_UNASSIGNED
+            cmds = _plc_ee.plan_commands(tool_type, hold, _gripper_config())
+            _end_effector_state['drivable'] = cmds is not None
+            if cmds is None:
+                now = time.time()
+                if now - _end_effector_log_at['unsupported'] > 60:
+                    _end_effector_log_at['unsupported'] = now
+                    log_event('end_effector', 'unsupported_tool',
+                              'PLC End_Effector ignored: the fitted tool is "{}" (type {})'.format(
+                                  _plc_ee.TOOL_NAMES.get(tool_type, '?'), tool_type),
+                              severity=SEVERITY_WARN, tool_type=tool_type)
+                return None
+            for c in cmds:
+                resp = send_robot_arm_command(c) or {}
+                if resp.get('type') != 'success':
+                    raise RuntimeError('{} refused: {}'.format(c['command'], resp.get('message') or resp.get('type')))
+            log_event('end_effector', 'fired',
+                      '{} {}'.format(_plc_ee.TOOL_NAMES.get(tool_type, '?'), 'HOLD' if hold else 'RELEASE'),
+                      severity=SEVERITY_INFO, tool_type=tool_type, hold=hold)
+            return True
+        except Exception as e:
+            now = time.time()
+            if now - _end_effector_log_at['failed'] > 5:
+                _end_effector_log_at['failed'] = now
+                log_event('end_effector', 'failed', 'end tool command failed: {}'.format(e),
+                          severity=SEVERITY_WARN, hold=hold, error=str(e))
+            return False
+        finally:
+            ws.settimeout(3)
+
+
+def plc_end_effector_tick() -> None:
+    """One pass: follow the PLC's End_Effector bit. Only changes fire; the first sample after start-up
+    (or after the web page's manual override) just synchronises, so a restart never moves the tool."""
+    cache = get_plc_cache()
+    if not cache or not cache.get('connected', False) or not _plc_cache_ready(cache):
+        plc_end_effector_watcher.reset()
+        return
+    if not _end_effector_enabled() or _manual_override_active():
+        plc_end_effector_watcher.reset()          # the operator drives the tool; re-sync when they stop
+        return
+    bit = bool(cache.get('db125_end_effector_command', False))
+    hold = plc_end_effector_watcher.sample(bit)
+    if hold is None:
+        if plc_end_effector_watcher.synced and plc_end_effector_watcher.applied is not None:
+            queue_plunger_active(bool(plc_end_effector_watcher.applied) and _end_effector_state['drivable'])
+        return
+    if not robot_arm_bridge_state.get('connected'):
+        return
+    result = _drive_end_tool(hold)
+    if result is True:
+        plc_end_effector_watcher.done(hold)
+        queue_plunger_active(hold)
+    elif result is None:
+        plc_end_effector_watcher.done(hold)       # nothing to drive: do not retry
+        queue_plunger_active(False)
+
+
+def plc_end_effector_loop():
+    while True:
+        try:
+            plc_end_effector_tick()
+        except Exception as e:
+            logger.warning('PLC end-effector loop error: %s', e)
+        time.sleep(0.1)
+
+
+def start_plc_end_effector_thread():
+    t = threading.Thread(target=plc_end_effector_loop, daemon=True, name='plc-end-effector')
+    t.start()
+    logger.info('PLC end-effector background thread started')
+
+
 _PLC_TELEMETRY_INTERVAL = 10  # seconds
 
 
@@ -3087,6 +3192,7 @@ def init_clients():
         # Start the background thread that forwards PLC commands to the robot
         # arm even when nobody has robot-arm.html open in a browser.
         start_plc_auto_move_thread()
+        start_plc_end_effector_thread()
         start_plc_telemetry_writer()
         start_position_logger()
         start_collision_auto_restart()

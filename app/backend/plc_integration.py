@@ -216,6 +216,23 @@ def queue_robot_status(connected: bool = None, busy: bool = None):
         logger.error(f"Error queueing robot status: {e}")
 
 
+def queue_plunger_active(active: bool):
+    """Report the arm tool's state to the PLC: Status.Plunger_Active (DB125.DBX0.7) is TRUE while the
+    tool is HOLDING (gripper closed / vacuum on). Bit write only, and only when the value changes, so
+    the PLC-owned bits sharing byte 0 are never clobbered and the write queue is not flooded."""
+    if plc_worker is None:
+        return
+    try:
+        active = bool(active)
+        if active == bool(get_plc_cache().get('db125_gripper_active', False)):
+            return
+        tag = plc_worker.robot_db_tags['gripper_active']
+        plc_worker.queue_bit_write(plc_worker.robot_db_number, tag['byte'], tag['bit'],
+                                   active, f"plunger_active={active}")
+    except Exception as e:
+        logger.error(f"Error writing plunger_active: {e}")
+
+
 def _clear_invalid_target():
     """Timer callback — clear the Invalid_Target bit after auto-reset delay."""
     logger.info("Invalid_Target auto-reset (30 s elapsed)")
