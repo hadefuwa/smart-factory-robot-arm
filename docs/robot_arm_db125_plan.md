@@ -205,10 +205,11 @@ Rollout order:
 
 ## 8. Open items and known gaps
 
-- **Phase 2 live status (2026-11-16 evening):** Home, Pickup, abort-of-route, stale-command-at-boot
-  and the acknowledged-failure path have passed on the real arm (section 10). Not yet exercised on
-  hardware: Pallet / Quarantine run to DONE, E-stop mid-move (unit tested only), the TIMEOUT / STALLED /
-  COLLISION failure codes, and a full sorting cycle driven by FB19.
+- **Phase 2 live status (2026-11-16 evening):** Home, Pickup, Pallet, Quarantine (all to DONE),
+  abort (true stop, 2-11 mm), supersede, stale-command-at-boot and the acknowledged-failure path have
+  passed on the real arm (sections 10 and 11). Not yet exercised on hardware: E-stop mid-move (unit
+  tested only), the TIMEOUT / STALLED / COLLISION failure codes, a pallet cell other than the first,
+  and a full sorting cycle driven by FB19.
 - **The PLC's XYZ positions are wrong; the Pi's taught positions are the correct ones** (owner,
   2026-11-16). This is one of the reasons for improving DB125. Today the Pi already ignores the PLC's
   XYZ for Home and plans its own routes from `taught_positions` (`config.json`, `robot_arm`); the PLC's
@@ -303,6 +304,8 @@ restart of an older build.
 | Live test 4b (REAL move: Pickup via `cmd_id`; 16:46:53) | `cmd_id` 9 → `ack_id` 9, MOVING within 0.4 s; 2-waypoint route (approach point, then down); arm ended at (195.4, 110.4, 184.2), the taught pickup (195.6, 109, 185.4); DONE at 7.5 s; peak load 15.6 %, no collision |
 | Live test 5 (REAL move aborted: Pallet requested, station bit cleared ~1.6 s into MOVING; 16:47:10) | `cmd_id` 10 accepted. After the bit was cleared: `cmd_id` 0, and within 0.7 s `ack_id` 0, IDLE. **But the arm still completed the leg already sent to the bridge** (to the pallet approach point, (208, 9, 306)) and the Pi sent no further leg. So abort stops the *route*, not the leg in flight (finding, see section 8) |
 | Live test 5b (abort with `abortLinearPath`; 16:50:36, build `6daf66d`) | Pallet requested, bit cleared 1.6 s into MOVING. Pi event `path_aborted`; handshake back to `cmd_id` 0 / `ack_id` 0 / IDLE in 0.6 s. The arm did **not** run on to the approach point (306): it stopped at z ≈ 227. But it **coasted about 95 mm (~1 s at 100 mm/s)** after the bit cleared (z 133 → 227) because the servos catch up to the goal that was already commanded ahead of them. Torque stayed on, no collision. Return Home: `cmd_id` 13, DONE in 2.7 s |
+| Live test 6a (REAL move: Pallet to DONE via `cmd_id`; 17:10, build `2553c73`) | `cmd_id` 21 → `ack_id` 21, MOVING within 0.3 s, DONE at 4.9 s; arm at (207.3, 4.8, 236.5) vs taught pallet (206.7, 4.4, 237.2); peak load 19 %; no collision. Return Home `cmd_id` 22 DONE in 3.3 s |
+| Live test 6b (REAL move: Quarantine to DONE via `cmd_id`; 17:10) | First checked, with the Pi's manual override ON (no motion), that FB8 loads (-6, 253, 226) as the PLC's quarantine target, matching the Pi's taught inspection point (-6.2, 253, 225.6). Then `cmd_id` 24 → `ack_id` 24, MOVING within 0.3 s, DONE at 10.6 s; arm at (-7.5, 252.7, 226.6); peak load 20 %; no collision. Mid-route the tip rose to z ≈ 427 (above Home, z 375) before coming down onto the inspection point; worth a look, but it did not touch anything. Return Home `cmd_id` 25 DONE in 5.1 s |
 | Live test 4c (return Home; 16:47:26) | `cmd_id` 11 → ack 11, DONE at 3.9 s, arm at (170.9, 14.5, 81.3) |
 | Live test 3 (stale command across a restart; 16:38, override on, arm torque off) | Pickup held, `cmd_id` 7 acked (FAILED/7). After `systemctl restart smart-factory`, with `cmd_id` 7 still held: `ack_id` stayed 0, IDLE, for 3 consecutive reads; no `accepted` or `rejected` event after the restart, no interlock event, no move. Clearing the bit → `cmd_id` 0. Override switched off afterwards |
 | Live test 1 (section 9): manual override ON, request Pickup, `use_handshake` TRUE | `cmd_id` 6 → `ack_id` 6, `move_state` 3, `fail_reason` 7 within 0.2 s; clearing the bit → `cmd_id` 0, `ack_id` 0, IDLE within 0.2 s. No motion. Pi event: `handshake rejected cmd_id 6 … reason 7`. Override switched off afterwards. The PLC is expected to have raised Fault21; reset with the HMI Reset button |
