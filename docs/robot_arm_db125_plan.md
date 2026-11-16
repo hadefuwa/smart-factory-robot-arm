@@ -210,6 +210,22 @@ Rollout order:
   passed on the real arm (sections 10 and 11). Not yet exercised on hardware: E-stop mid-move (unit
   tested only), the TIMEOUT / STALLED / COLLISION failure codes, a pallet cell other than the first,
   and a full sorting cycle driven by FB19.
+- **Measured 2026-11-16: during every handshake move the arm went to the PLC's XYZ, not the Pi's
+  taught positions.** The live taught positions (`~/.sf2/config.local.json`) are far from the PLC's:
+
+  | Station | PLC target (what the arm went to) | Live taught working point on the Pi |
+  |---|---|---|
+  | Pickup | (196, 109, 185) | (90.0, -137.1, -32.3) |
+  | Pallet | (207, 4, 237) | (1.3, -165.2, 59.5) |
+  | Quarantine | (-6, 253, 226) | (273.2, 21.4, -112.7) |
+  | Home | (40, 260, 350), ignored by the Pi | (172.1, 15.8, 82.5), used |
+
+  Only Home uses the Pi's taught point. For the others `_next_route_waypoint` takes the PLC's XYZ as
+  the final target and only builds the approach point from the taught "above" point shifted by the
+  difference (e.g. pickup above = PLC target + taught above − taught pickup = (198.3, 117.4, 305.6),
+  as logged). Note the live taught values are not the repo defaults in `config.json`, which are a
+  different set again. The handshake itself is unaffected (it reports DONE when the route's last point
+  is reached), but the arm is not going where the owner wants it. Fix direction below.
 - **The PLC's XYZ positions are wrong; the Pi's taught positions are the correct ones** (owner,
   2026-11-16). This is one of the reasons for improving DB125. Today the Pi already ignores the PLC's
   XYZ for Home and plans its own routes from `taught_positions` (`config.json`, `robot_arm`); the PLC's
