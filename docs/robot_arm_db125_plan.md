@@ -68,8 +68,9 @@ TIA; the code and this doc say `HS`).
 | 48.0 | `use_handshake` | Bool | PLC | TRUE = arrival comes from the Pi. **Default FALSE** |
 | 50 | `reserved` | Array[0..14] of Byte | | Starts at 50.0, not 49 (array begins on an even byte) |
 
-**Size note:** `reserved` runs 50..64, so DB125 is **65 bytes, not 64** (confirmed in the TIA DB
-editor). If the Pi should read exactly 64, shrink `reserved` to `Array[0..13]` (needs a download).
+**Size note:** `reserved` originally ran 50..64, which made DB125 **65 bytes, not 64** (confirmed in the
+TIA DB editor). **Fixed 2026-11-16:** `Robot_Handshake_UDT.reserved` is now `Array[0..13]` (bytes 50..63),
+so DB125 is exactly 64 bytes. Compiles in `SF2_V0.7.100`; needs a PLC download (the DB layout changed).
 
 The Pi owns bytes 34..45 and writes them in **one** write, so the PLC can never see a new `ack_id`
 with an old state. The Pi never writes bytes 32–33 or 46–48.
@@ -245,14 +246,17 @@ Rollout order:
   keeps running to its waypoint. The bridge has an `abortLinearPath` command (`server.js`); sending it
   on abort and on failures would make `cmd_id = 0` a true stop. Not done yet; motion-affecting change,
   needs a test with the arm clear. (Do NOT use `stopAllJoints`: it cuts torque and the arm drops.)
-- **Fault21 has no HMI text.** The fault popup counts it but shows no description.
+- **Fault21 text:** the `Faults_DB` member comment now reads "Robot Handshake Failed (move failed or Pi
+  did not acknowledge)" (2026-11-16). The HMI project's own alarm / fault-list text still has to be
+  added; it can't be edited with the PLC-only tools, so the popup still shows no description until then.
 - **FB8 NW9 "Command Clean Up"** was not read in detail; the `cmd_id` logic assumes the station bit
   stays held for the whole move (as the level-triggered Pi needs today).
 - **No PLC-side overall move timeout** beyond FB19's 60 s watchdog (a 90 s backstop was suggested).
 - **Final-waypoint tolerance** (~5 mm) not applied; needs a test on the real arm.
 - **Local `speed_max_mm_per_sec` is 1000** on the Pi (`~/.sf2/config.local.json`), the hard ceiling.
   The PLC's Speed (100) passes unclamped. Worth confirming this is intended.
-- **DB size:** 65 bytes, see section 3.
+- **DB size:** FIXED, 64 bytes (section 3). Needs a PLC download to take effect.
+- **FB8 NW5 old Home XYZ (207, 4, 237):** unused by the Pi; not removed (see below).
 - TIA project has unsaved changes and was downloaded by someone other than Claude; confirm the
   intended version is what is saved.
 - PLC docs: add FB11 to the HTML guide and `OB1 - Main.md`; change `HS` to `Handshake` if the TIA
