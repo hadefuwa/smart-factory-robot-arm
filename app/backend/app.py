@@ -1294,6 +1294,7 @@ def _abort_arm_path(reason: str) -> None:
     Must NOT be called while holding robot_arm_bridge_lock (it is not re-entrant);
     code that is inside that lock sets plc_auto_backend_state['abort_path'] instead."""
     plc_auto_backend_state['abort_path'] = False
+    held = None
     try:
         with robot_arm_bridge_lock:
             ws = robot_arm_bridge_state.get('ws')
@@ -1301,10 +1302,61 @@ def _abort_arm_path(reason: str) -> None:
                 return
             ws.settimeout(3)
             resp = send_robot_arm_command({'command': 'abortLinearPath'})
-        log_event('handshake', 'path_aborted', f'arm path aborted ({reason})',
-                  severity=SEVERITY_INFO, reason=reason, response=(resp or {}).get('type'))
+            # abortLinearPath only stops the waypoint stream; the servos would still run on to the
+            # goal already commanded ahead of them (~95 mm, seen 2026-11-16). Re-goal them to where
+            # they are now so the arm stops here.
+            if _abort_hold_settings()[0]:
+                try:
+                    held = _hold_arm_in_place()
+                except Exception as e:
+                    logger.warning('hold-in-place after abort failed (%s): %s', reason, e)
+        log_event('handshake', 'path_aborted',
+                  f'arm path aborted ({reason})' + (f', {held} joint(s) held in place' if held is not None else ''),
+                  severity=SEVERITY_INFO, reason=reason, response=(resp or {}).get('type'), joints_held=held)
     except Exception as e:
         logger.warning('abortLinearPath failed (%s): %s', reason, e)
+
+
+def _abort_hold_settings():
+    """(enabled, speed steps/s) for the hold after an abort: config robot_arm.abort_hold_enabled
+    (default true) and robot_arm.abort_hold_speed_steps_per_sec (default 300, limited to 50-1500)."""
+    try:
+        ra = load_config().get('robot_arm') or {}
+        enabled = bool(ra.get('abort_hold_enabled', True))
+        speed = float(ra.get('abort_hold_speed_steps_per_sec', 300))
+    except (TypeError, ValueError):
+        enabled, speed = True, 300.0
+    return enabled, max(50.0, min(1500.0, speed))
+
+
+def _hold_arm_in_place() -> int:
+    """Write each joint's PRESENT angle as its goal (torque stays on), so the arm stops where it
+    is instead of running on to the last commanded waypoint. Returns how many joints were held.
+
+    Needs fresh angles: the Pi's cached last_status can be ~0.5 s old, and holding to that would
+    pull the arm back, so this asks the bridge for a new status first (bridge cache ~45 ms).
+    Joints that are unavailable or have torque off are left alone (a moveJoint would switch torque
+    on), and nothing is written while a collision latch is set. Must be called while holding
+    robot_arm_bridge_lock."""
+    status = send_robot_arm_command({'command': 'getStatus'}) or {}
+    if status.get('collision'):
+        return 0
+    speed = int(_abort_hold_settings()[1])
+    held = 0
+    for j in sorted(status.get('joints') or [], key=lambda x: x.get('joint', 0)):
+        if not j.get('available') or not j.get('torqueEnabled'):
+            continue
+        try:
+            angle = float(j.get('angleDegrees'))
+        except (TypeError, ValueError):
+            continue
+        if not math.isfinite(angle):
+            continue
+        resp = send_robot_arm_command({'command': 'moveJoint', 'joint': int(j['joint']),
+                                       'angle': angle, 'speed': speed})
+        if (resp or {}).get('type') == 'success':
+            held += 1
+    return held
 
 
 def _hs_update(cache: Dict[str, Any]) -> None:

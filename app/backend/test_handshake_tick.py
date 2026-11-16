@@ -271,11 +271,84 @@ class TickTests(unittest.TestCase):
         app.plc_auto_backend_tick()
         self.assertFalse(self.abort.called)
 
-    def test_abort_sends_abortLinearPath_and_keeps_torque_on(self):
-        with mock.patch.object(app, 'send_robot_arm_command', return_value={'type': 'success'}) as send:
+    # ---- hold in place after an abort ----
+    def bridge(self, joints=None, collision=None, move_reply=None):
+        """A fake bridge: records every command; getStatus returns `joints`."""
+        sent = []
+        joints = joints if joints is not None else [
+            {'joint': n, 'available': True, 'torqueEnabled': True, 'angleDegrees': 10.0 * n} for n in range(1, 7)]
+
+        def fake(payload):
+            sent.append(payload)
+            cmd = payload['command']
+            if cmd == 'getStatus':
+                return {'type': 'status', 'joints': joints, 'collision': collision}
+            if cmd == 'moveJoint' and move_reply:
+                return move_reply(payload)
+            return {'type': 'success'}
+        return sent, fake
+
+    def test_abort_stops_the_path_then_holds_every_joint_at_its_present_angle(self):
+        sent, fake = self.bridge()
+        with mock.patch.object(app, 'send_robot_arm_command', side_effect=fake):
             ORIG_ABORT_ARM_PATH('test')
-        send.assert_called_once_with({'command': 'abortLinearPath'})
-        self.assertFalse(self.torque_off.called)
+        self.assertEqual([c['command'] for c in sent],
+                         ['abortLinearPath', 'getStatus'] + ['moveJoint'] * 6)
+        moves = [c for c in sent if c['command'] == 'moveJoint']
+        self.assertEqual([(m['joint'], m['angle']) for m in moves], [(n, 10.0 * n) for n in range(1, 7)])
+        self.assertTrue(all(m['speed'] == 300 for m in moves))
+        self.assertFalse(self.torque_off.called)            # torque is never switched off
+
+    def test_hold_skips_unavailable_and_torque_off_joints(self):
+        joints = [{'joint': 1, 'available': True, 'torqueEnabled': True, 'angleDegrees': 5.0},
+                  {'joint': 2, 'available': False, 'torqueEnabled': True, 'angleDegrees': 6.0},
+                  {'joint': 3, 'available': True, 'torqueEnabled': False, 'angleDegrees': 7.0}]
+        sent, fake = self.bridge(joints=joints)
+        with mock.patch.object(app, 'send_robot_arm_command', side_effect=fake):
+            ORIG_ABORT_ARM_PATH('test')
+        self.assertEqual([c['joint'] for c in sent if c['command'] == 'moveJoint'], [1])
+
+    def test_hold_writes_nothing_while_a_collision_latch_is_set(self):
+        sent, fake = self.bridge(collision={'joint': 3, 'reason': 'overload'})
+        with mock.patch.object(app, 'send_robot_arm_command', side_effect=fake):
+            ORIG_ABORT_ARM_PATH('test')
+        self.assertFalse(any(c['command'] == 'moveJoint' for c in sent))
+
+    def test_hold_can_be_switched_off_in_config(self):
+        CFG['robot_arm']['abort_hold_enabled'] = False
+        self.addCleanup(CFG['robot_arm'].pop, 'abort_hold_enabled', None)
+        sent, fake = self.bridge()
+        with mock.patch.object(app, 'send_robot_arm_command', side_effect=fake):
+            ORIG_ABORT_ARM_PATH('test')
+        self.assertEqual([c['command'] for c in sent], ['abortLinearPath'])
+
+    def test_hold_speed_comes_from_config_and_is_limited(self):
+        CFG['robot_arm']['abort_hold_speed_steps_per_sec'] = 99999
+        self.addCleanup(CFG['robot_arm'].pop, 'abort_hold_speed_steps_per_sec', None)
+        sent, fake = self.bridge()
+        with mock.patch.object(app, 'send_robot_arm_command', side_effect=fake):
+            ORIG_ABORT_ARM_PATH('test')
+        self.assertTrue(all(c['speed'] == 1500 for c in sent if c['command'] == 'moveJoint'))
+
+    def test_one_joint_failing_does_not_stop_the_others(self):
+        def reply(p):
+            return {'type': 'error', 'message': 'x'} if p['joint'] == 2 else {'type': 'success'}
+        sent, fake = self.bridge(move_reply=reply)
+        with mock.patch.object(app, 'send_robot_arm_command', side_effect=fake):
+            ORIG_ABORT_ARM_PATH('test')
+        self.assertEqual(len([c for c in sent if c['command'] == 'moveJoint']), 6)
+
+    def test_a_failed_status_read_is_swallowed_after_the_abort_was_sent(self):
+        sent = []
+
+        def fake(payload):
+            sent.append(payload['command'])
+            if payload['command'] == 'getStatus':
+                raise RuntimeError('lost')
+            return {'type': 'success'}
+        with mock.patch.object(app, 'send_robot_arm_command', side_effect=fake):
+            ORIG_ABORT_ARM_PATH('test')                     # must not raise into the control loop
+        self.assertEqual(sent, ['abortLinearPath', 'getStatus'])
 
     def test_abort_with_the_bridge_down_does_not_raise(self):
         app.robot_arm_bridge_state['connected'] = False
