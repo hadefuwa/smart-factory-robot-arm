@@ -215,6 +215,30 @@ class TickTests(unittest.TestCase):
         self.cache['db125_hs_use_handshake'] = False
         self.assertEqual(app._plc_handshake_status()['ack_id'], 0)
 
+    # ---- startup: a stale target in DB125 must never move the arm (2026-11-16 bug) ----
+    def test_no_station_bit_after_startup_never_moves_even_inside_the_grace_window(self):
+        self.cache['db125_hs_use_handshake'] = False        # legacy mode, as in production today
+        for _ in range(5):                                  # several ticks, all inside the 1 s grace
+            app.plc_auto_backend_tick()
+        self.assertFalse(self.ik.called)
+        self.assertEqual(app._auto_move_gate_reason(self.cache), 'no_command')
+
+    def test_a_held_station_bit_still_moves_in_legacy_mode(self):
+        self.cache['db125_hs_use_handshake'] = False
+        self.cache['db125_pickup_command'] = True
+        app.plc_auto_backend_tick()
+        self.assertTrue(self.ik.called)
+
+    def test_grace_still_protects_a_move_in_flight_from_a_momentary_gap(self):
+        self.cache['db125_hs_use_handshake'] = False
+        self.cache['db125_pickup_command'] = True
+        app.plc_auto_backend_tick()                          # move sent, route + last target now set
+        self.assertIsNotNone(app.plc_auto_backend_state['route'])
+        self.cache['db125_pickup_command'] = False           # PLC clears one bit before setting the next
+        self.assertIsNone(app._auto_move_gate_reason(self.cache))          # within grace: stay active
+        app.plc_auto_backend_state['no_command_since'] -= 5.0              # grace over
+        self.assertEqual(app._auto_move_gate_reason(self.cache), 'no_command')
+
     def test_response_reason_mapping(self):
         self.assertEqual(app._hs_reason_for_response('ikFailed'), hs.FAIL_INVALID_TARGET)
         self.assertEqual(app._hs_reason_for_response('stall'), hs.FAIL_STALLED)

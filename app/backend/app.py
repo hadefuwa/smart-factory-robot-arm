@@ -918,11 +918,20 @@ def _auto_move_gate_reason(cache: Dict[str, Any]) -> Any:
         now = time.time()
         if first_seen == 0.0:
             plc_auto_backend_state['no_command_since'] = now
-            # Grace starts now — stay active this tick.
-        elif (now - first_seen) >= PLC_AUTO_NO_COMMAND_GRACE_S:
+            first_seen = now
+        # The grace period exists only to protect a move that is already in progress
+        # from a momentary all-zero gap between PLC steps. With nothing in flight there
+        # is nothing to protect, and staying active would drive the arm to whatever
+        # stale target is sitting in DB125 on the first ticks after the Pi service
+        # starts (seen 2026-11-16: two deploy restarts each sent the arm to a stale
+        # target). So gate at once whenever no move is in flight.
+        in_flight = (plc_auto_backend_state.get('active_target_key') is not None
+                     or plc_auto_backend_state.get('route') is not None
+                     or plc_auto_backend_state.get('last_sent_target_key') is not None)
+        if not in_flight or (now - first_seen) >= PLC_AUTO_NO_COMMAND_GRACE_S:
             return 'no_command'
-        # Within grace window: pretend a command is still active so we don't
-        # clear in-flight state. Fall through to the dead_bus check.
+        # A move is in flight and we are inside the grace window: pretend a command is
+        # still active so we don't clear in-flight state. Fall through to the dead_bus check.
 
     last_status = robot_arm_bridge_state.get('last_status') or {}
     joints = last_status.get('joints') if isinstance(last_status, dict) else None
