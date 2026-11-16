@@ -1,0 +1,198 @@
+# Robot arm: PLC ↔ Pi handshake in DB125 (plan and log)
+
+Started 2026-11-16. This file is the running record of the work to improve how the PLC commands the
+robot arm through DB125 (`Robot_DB`): what was found, what was decided, what is built, what was
+tested, and what is still open. Update it as phases land.
+
+Systems involved: Siemens S7-1214 G2 PLC (TIA Portal V21 project `SF2_V0.7.003`), Raspberry Pi
+(`192.168.7.5`, Flask backend in `app/backend/`), Waveshare ST3215 arm via the Node bridge.
+
+---
+
+## 1. How DB125 works today (before this work)
+
+`Robot_DB` (DB125) is a shared 32-byte mailbox. The Pi reads and writes it over S7 (snap7); the PLC
+reads and writes it from its program. Nobody calls anyone, both sides just look at the same bytes.
+
+It was already split by owner (confirmed in the TIA DB editor):
+
+| Bytes | Struct | Written by | Holds |
+|---|---|---|---|
+| 0–21 | `IO.Status` | Pi (and FB8 for the `At_*` / `Move_Complete` flags) | Connected, At_* flags, Invalid_Target, servo health, actual X/Y/Z |
+| 22–31 | `IO.Commands` | PLC | Execute_Move, 4 station bits (Home, Pickup, Pallet, Quarantine), End_Effector, Speed, target X/Y/Z |
+
+How a move worked: FB19 (via FB8) sets one station bit and loads the target X/Y/Z. The Pi sees the
+bit **held** (level-triggered, not edge-triggered) and drives the arm. The Pi writes its actual
+position back; FB8 compares it to the target to produce `At_*`.
+
+Decision: **keep DB125 as one DB** (do not split into two). Splitting would change every reference
+in FB8, FB19, FB9, Faults and the HMI, and the Pi would need two reads with no consistent snapshot.
+Ownership is already structural via the two structs.
+
+## 2. Problems found (from live PLC V0.7.003, read-only, plus the Pi code)
+
+1. **Tolerance mismatch.** FB8's window `POSITION_TOLERANCE` is now ±30 per axis (was ±5 in V0.5.018,
+   edited 2026-11-16). The Pi uses its own arrival tolerance (config `arrival_tolerance_mm`).
+2. **Home can never satisfy FB8's window.** FB8 targets Home at (40, 260, 350) but the Pi ignores the
+   PLC's XYZ for Home and drives to its own taught home.
+3. **FB19 does not read `Move_Complete`.** It waits on `At_Pickup_Position`, `At_Pallet_Position`,
+   `At_Quarantine_Position`, which FB8 derives from the same window.
+4. **`Execute_Move` has one writer:** FB9's output (via FB19 State 10), TRUE only while FB9's `Start`
+   is on. So `Move_Complete` could never go TRUE for Home / Pickup / Quarantine moves.
+5. **`At_Home` and `Cycle_Complete` are not used by any PLC block checked** (FB19, FB3, FB1, FB4);
+   only the Pi reads them. OB1, FB20, FB5, FB6 and the HMI were not checked.
+6. **Fault12 (Robot Disconnected) and Fault16 (Edge Device Offline) cannot fire if the Pi dies.**
+   They watch Pi-written bits (`Robot_DB.Status.Connected`, `EdgeDevice_DB.Online`) which simply stay
+   TRUE when the Pi stops.
+7. The PLC only ever got `invalid_target` and `any_overload` back. Collision latch, lock-out, E-stop
+   interlock, auto-move disabled and manual override were all silent gates.
+8. A short station pulse can be missed (Pi poll ~100 ms target, ~550 ms observed).
+9. Speed default in `Robot_DB` is now 100 (docs said 1000).
+
+## 3. Design
+
+Append new fields **after byte 31** so nothing existing moves. They live in a second member of
+`Robot_DB`, `HS`, of type `Robot_Handshake_UDT` (the user later renamed the member `Handshake` in
+TIA; the code and this doc say `HS`).
+
+| Offset | Name | Type | Owner | Meaning |
+|---|---|---|---|---|
+| 32 | `cmd_id` | Int | PLC | Command number 1..32767. **0 = no command / stop (abort)** |
+| 34 | `ack_id` | Int | Pi | `cmd_id` the Pi has accepted |
+| 36 | `move_state` | Int | Pi | 0 IDLE, 1 MOVING, 2 DONE, 3 FAILED (latched until the next accepted command) |
+| 38 | `fail_reason` | Int | Pi | Non-zero only while FAILED (see below) |
+| 40 | `speed_used` | Int | Pi | mm/s actually sent to the arm, after the Pi's clamp |
+| 42 | `heartbeat` | Int | Pi | +1 every 0.5 s, wraps; the PLC only tests for change |
+| 44 | `if_version` | Int | Pi | Interface version (1) |
+| 46 | `plc_heartbeat` | Int | PLC | +1 each PLC scan (optional, phase 2 for the Pi) |
+| 48.0 | `use_handshake` | Bool | PLC | TRUE = arrival comes from the Pi. **Default FALSE** |
+| 50 | `reserved` | Array[0..14] of Byte | | Starts at 50.0, not 49 (array begins on an even byte) |
+
+**Size note:** `reserved` runs 50..64, so DB125 is **65 bytes, not 64** (confirmed in the TIA DB
+editor). If the Pi should read exactly 64, shrink `reserved` to `Array[0..13]` (needs a download).
+
+The Pi owns bytes 34..45 and writes them in **one** write, so the PLC can never see a new `ack_id`
+with an old state. The Pi never writes bytes 32–33 or 46–48.
+
+`fail_reason` codes: 0 NONE, 1 INVALID_TARGET, 2 TIMEOUT, 3 COLLISION, 4 LOCKED_OUT, 5 SAFETY,
+6 ARM_OFFLINE, 7 NOT_ENABLED, 8 STALLED, 9 BRIDGE_ERROR.
+
+Answers to the open questions from the original proposal:
+
+| Question | Decision |
+|---|---|
+| Abort | **Yes: `cmd_id = 0` stops.** Needed because FB19's E-stop reset and 60 s watchdog clear the station bits, and the handshake Pi acts on the id, not the held bits |
+| Strict station bit | Yes: zero or several bits at a new `cmd_id` fails with INVALID_TARGET (FB8 already makes the bits mutually exclusive) |
+| `busy` | Fine to set; nothing in the PLC reads it. Not implemented |
+| Arrival tolerance | Pi decides arrival. Tighter final-waypoint tolerance (~5 mm) wanted because pallet pitch is 20 mm, but **not imposed** until tested (weak-joint stalls) |
+| `plc_heartbeat` | Field added; the Pi does not read it yet. The Pi's own heartbeat is in v1 |
+
+## 4. PLC side: done (open V21 project, 2026-11-16)
+
+Compiled with 0 errors, 0 warnings. **Not saved by Claude.** The project already had unsaved changes
+before this work (`isModified` was true). It has since been downloaded by someone else: `plc_heartbeat`
+was seen counting live.
+
+- New data type `Robot_Handshake_UDT`.
+- `Robot_DB` extended with the `HS` member (after `IO`). `IO` is unchanged at bytes 0–31.
+- New SCL block **FB11 `Robot_Handshake`** (instance `Robot_Handshake_DB`, DB5), called from OB1
+  network 5 directly after `Robot_FC`. It:
+  - gives each station command a `cmd_id`, and returns to 0 when no station bit is set;
+  - watches `HS.heartbeat`. After the first change, 3 s without change sets **Fault16** and (if
+    `IO.Robot_Enable`) **Fault12**;
+  - sets **Fault13** when the Pi reports FAILED with `fail_reason` 1, and **Fault21** for any other
+    failure or when a command is not acknowledged within 2 s. Fault21 has **no HMI text yet**;
+  - when `use_handshake` is TRUE and the Pi heartbeat is alive, takes `Move_Complete` and the
+    `At_Pickup` / `At_Pallet` / `At_Quarantine` flags from the Pi's DONE state;
+  - skips fault setting while `IN13` (fault override) is on;
+  - increments `plc_heartbeat`.
+- The existing FB2 Fault12 / Fault16 networks are unchanged. FB11's triggers are additional, and FB11
+  only *sets* the bits; FB2's reset still clears them.
+- PLC docs updated in `Software/PLC Programming/` (new `FB11 - Robot_Handshake.md`, plus Global DBs,
+  FB2, FB8 and CLAUDE.md). The HTML guide and `OB1 - Main.md` were not updated for FB11.
+
+## 5. Pi side, phase 1: done and deployed (commit `6ec5a8f`, not pushed)
+
+Files: `app/backend/plc_handshake.py` (pure logic), `test_plc_handshake.py` (15 unit tests),
+`plc_worker.py`, `app.py`.
+
+- The Pi writes bytes 34..45 every 0.5 s: `ack_id`, `move_state`, `fail_reason`, `speed_used`,
+  `heartbeat`, `if_version`.
+- **`ack_id` stays 0 in phase 1**, so the PLC's failure and ack-timeout checks cannot fire. The motion
+  loop does **not** act on `cmd_id`; it is still level-triggered on the station bits.
+- `move_state` shows MOVING / IDLE for information only.
+- If the PLC's DB125 is still the old 32-byte layout the read fails, the Pi leaves it alone and
+  retries every 30 s. It also re-probes immediately after a PLC reconnect.
+- Deployed with `scripts/deploy-to-pi.sh` (drift check clean, `smart-factory.service` restarted,
+  verified). **The PLC watchdog is now armed:** a Pi service restart or stop longer than 3 s latches
+  Fault12 and Fault16 until reset. That is intended.
+
+## 6. Tests run
+
+| Test | Result |
+|---|---|
+| Unit tests (`python -m unittest test_plc_handshake`, from `app/backend`) | 15 pass, incl. fake-PLC worker tests |
+| Live: Pi heartbeat | Read DB125.HS from the Pi: heartbeat counting, `if_version` 1. TIA watch table showed heartbeat 2410, `plc_heartbeat` 18156 |
+| Live: PLC `cmd_id` (2026-11-16, Pi manual override on for 180 s so the arm could not move; station bits written from the Pi via snap7) | Pickup → 1, off → 0, Pallet → 2, Pallet→Quarantine direct switch → 3, off → 0, Home → 4, Home held → still 4, off → 0, Pickup+Pallet together → FB8 left only Pickup → 5, off → 0. `ack_id` stayed 0 as expected |
+
+Method note: the TIA tools available to Claude cannot force values online, so station bits were
+written to DB125 byte 22 from the Pi with snap7 (read-modify-write, left cleared). The Pi's
+`/api/robot-arm/manual-override` (180 s, self-expiring) pauses auto-move for this kind of test.
+
+## 7. Phase 2: the Pi acts on `cmd_id` (design; in progress)
+
+Goal: the Pi acknowledges `cmd_id`, reports DONE / FAILED with a reason, and stops on `cmd_id = 0`.
+
+Mode switch: handshake mode is active only when the PLC's `use_handshake` bit is TRUE **and** the HS
+block is available **and** config `robot_arm.plc_handshake_enabled` is not false (kill switch,
+default true). With `use_handshake` FALSE (today) the Pi behaves exactly as before.
+
+State machine (pure class in `plc_handshake.py`, unit tested), per tick in handshake mode:
+
+- `cmd_id == 0`: reset to IDLE, `ack_id = 0`, clear any route (this is the abort).
+- `cmd_id == ack_id`: already known. MOVING keeps going; DONE / FAILED stay **latched**, no retry.
+- new `cmd_id`: not exactly one station bit → FAILED / INVALID_TARGET. Otherwise a blocker (below)
+  → FAILED with that reason. Otherwise accept: `ack_id = cmd_id`, MOVING, plan a fresh route from
+  where the arm is.
+- **Stale `cmd_id` at boot (or when the mode first turns on) is ignored** until it changes or goes to
+  0, so a Pi restart never acts on an old command. The PLC's 2 s ack timeout then raises Fault21.
+- Station bits, target and `cmd_id` are read in **one** request (DB125 bytes 0..48) so they are
+  consistent with each other.
+
+Blockers → `fail_reason`: E-stop / safety not OK → 5; arm bridge offline or dead bus → 6; manual
+override or `plc_auto_move_enabled` false → 7; collision latch → 3; collision lock-out → 4.
+
+During a move: arrival of the last route waypoint → DONE; the 15 s stale-target watchdog → 2
+(TIMEOUT); IK failure → 1; stall → 8; collision response → 3; other bridge error or exception → 9;
+a blocker appearing mid-move → its code. No auto-retry after a failure in handshake mode: the PLC
+decides.
+
+Planned hooks in `plc_auto_backend_tick` (`app.py`): the handshake check right after the PLC-connected
+check (before the manual-override and interlock early returns, so those become acknowledged failures
+instead of silence); a DONE check after the route waypoint is computed; failure hooks at the
+timeout, bad-response and exception branches; `speed_used` set from the clamped speed.
+
+Rollout order:
+1. PLC FB11 + DB extension (done).
+2. Pi phase 1 heartbeat (done).
+3. Pi phase 2 deployed but inert (`use_handshake` FALSE).
+4. Test with the arm clear, then set `use_handshake` TRUE.
+5. FB19 / FB8 changes only if wanted afterwards (`At_*` flags already come from the Pi when enabled).
+
+## 8. Open items and known gaps
+
+- **Phase 2 not finished.** Until it is built and tested, `ack_id` is always 0 and `use_handshake`
+  must stay FALSE.
+- **Fault21 has no HMI text.** The fault popup counts it but shows no description.
+- **FB8 NW9 "Command Clean Up"** was not read in detail; the `cmd_id` logic assumes the station bit
+  stays held for the whole move (as the level-triggered Pi needs today).
+- **No PLC-side overall move timeout** beyond FB19's 60 s watchdog (a 90 s backstop was suggested).
+- **Final-waypoint tolerance** (~5 mm) not applied; needs a test on the real arm.
+- **Local `speed_max_mm_per_sec` is 1000** on the Pi (`~/.sf2/config.local.json`), the hard ceiling.
+  The PLC's Speed (100) passes unclamped. Worth confirming this is intended.
+- **DB size:** 65 bytes, see section 3.
+- TIA project has unsaved changes and was downloaded by someone other than Claude; confirm the
+  intended version is what is saved.
+- PLC docs: add FB11 to the HTML guide and `OB1 - Main.md`; change `HS` to `Handshake` if the TIA
+  rename is kept.
+- Pi docs: this file is the record; `CLAUDE.md` PLC-data-block table does not yet mention the HS block.
