@@ -205,8 +205,15 @@ Rollout order:
 
 ## 8. Open items and known gaps
 
-- **Phase 2 is untested on hardware.** Offline tests only. `use_handshake` must stay FALSE until the
-  live test (section 9) passes.
+- **Phase 2 live status (2026-11-16 evening):** Home, Pickup, abort-of-route, stale-command-at-boot
+  and the acknowledged-failure path have passed on the real arm (section 10). Not yet exercised on
+  hardware: Pallet / Quarantine run to DONE, E-stop mid-move (unit tested only), the TIMEOUT / STALLED /
+  COLLISION failure codes, and a full sorting cycle driven by FB19.
+- **Abort does not stop the leg in flight.** Clearing the station bit (`cmd_id` 0) resets the
+  handshake and stops further route legs, but the leg already sent to the bridge (`executeLinearMove`)
+  keeps running to its waypoint. The bridge has an `abortLinearPath` command (`server.js`); sending it
+  on abort and on failures would make `cmd_id = 0` a true stop. Not done yet; motion-affecting change,
+  needs a test with the arm clear. (Do NOT use `stopAllJoints`: it cuts torque and the arm drops.)
 - **Fault21 has no HMI text.** The fault popup counts it but shows no description.
 - **FB8 NW9 "Command Clean Up"** was not read in detail; the `cmd_id` logic assumes the station bit
   stays held for the whole move (as the level-triggered Pi needs today).
@@ -279,6 +286,9 @@ restart of an older build.
 | Offline: `test_plc_handshake`, `test_handshake_tick` | 53 pass (also run on the Pi) |
 | Restart after the fixes (16:12:02) | No torque-off, no move, service active |
 | Live test 4a (REAL move: Home via `cmd_id`; 16:46, torque on, override off, `use_handshake` TRUE) | `cmd_id` 8 → `ack_id` 8, MOVING, `speed_used` 100 within 0.4 s; arm went from (90, 0, 22) to (173.0, 13.9, 83.7), the Pi's taught home (172.1, 15.8, 82.5); DONE at 4.0 s. Max servo load 17 %, no collision. Clearing the bit → everything back to 0 and IDLE. Pi events: `accepted`, `route_planned home: 1 waypoint`, `done`. Note the Home route is one straight line from a low pose (no lift waypoint) |
+| Live test 4b (REAL move: Pickup via `cmd_id`; 16:46:53) | `cmd_id` 9 → `ack_id` 9, MOVING within 0.4 s; 2-waypoint route (approach point, then down); arm ended at (195.4, 110.4, 184.2), the taught pickup (195.6, 109, 185.4); DONE at 7.5 s; peak load 15.6 %, no collision |
+| Live test 5 (REAL move aborted: Pallet requested, station bit cleared ~1.6 s into MOVING; 16:47:10) | `cmd_id` 10 accepted. After the bit was cleared: `cmd_id` 0, and within 0.7 s `ack_id` 0, IDLE. **But the arm still completed the leg already sent to the bridge** (to the pallet approach point, (208, 9, 306)) and the Pi sent no further leg. So abort stops the *route*, not the leg in flight (finding, see section 8) |
+| Live test 4c (return Home; 16:47:26) | `cmd_id` 11 → ack 11, DONE at 3.9 s, arm at (170.9, 14.5, 81.3) |
 | Live test 3 (stale command across a restart; 16:38, override on, arm torque off) | Pickup held, `cmd_id` 7 acked (FAILED/7). After `systemctl restart smart-factory`, with `cmd_id` 7 still held: `ack_id` stayed 0, IDLE, for 3 consecutive reads; no `accepted` or `rejected` event after the restart, no interlock event, no move. Clearing the bit → `cmd_id` 0. Override switched off afterwards |
 | Live test 1 (section 9): manual override ON, request Pickup, `use_handshake` TRUE | `cmd_id` 6 → `ack_id` 6, `move_state` 3, `fail_reason` 7 within 0.2 s; clearing the bit → `cmd_id` 0, `ack_id` 0, IDLE within 0.2 s. No motion. Pi event: `handshake rejected cmd_id 6 … reason 7`. Override switched off afterwards. The PLC is expected to have raised Fault21; reset with the HMI Reset button |
 
