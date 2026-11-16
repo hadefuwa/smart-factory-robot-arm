@@ -115,7 +115,13 @@ class TickTests(unittest.TestCase):
         self.assertTrue(self.ik.called)
         self.assertEqual(snap['speed_used'], 100)
 
+    def xyz_home(self):
+        """Use the XYZ route for Home (the joint-zero Home switched off), for tests of that route."""
+        CFG['robot_arm']['handshake_home_joint_zero'] = False
+        self.addCleanup(CFG['robot_arm'].pop, 'handshake_home_joint_zero', None)
+
     def test_arm_already_there_is_done_without_moving(self):
+        self.xyz_home()
         self.first_look()
         self.put_arm_at_home()
         snap = self.command(2, 'home')
@@ -123,6 +129,7 @@ class TickTests(unittest.TestCase):
         self.assertFalse(self.ik.called)
 
     def test_done_is_latched_and_a_held_bit_does_not_restart_it(self):
+        self.xyz_home()
         self.first_look()
         self.put_arm_at_home()
         self.command(2, 'home')
@@ -239,6 +246,7 @@ class TickTests(unittest.TestCase):
         self.assertFalse(self.abort.called)
 
     def test_a_finished_move_is_not_aborted_when_the_bit_clears(self):
+        self.xyz_home()
         self.first_look()
         self.put_arm_at_home()
         self.command(2, 'home')                       # DONE at once
@@ -270,6 +278,152 @@ class TickTests(unittest.TestCase):
         self.cache['db125_pickup_command'] = False
         app.plc_auto_backend_tick()
         self.assertFalse(self.abort.called)
+
+    # ---- Home = every joint to 0 deg (a joint-space move, no XYZ) ----
+    def joints_at(self, angles, moving=False):
+        app.robot_arm_bridge_state['last_status'] = {
+            'joints': [{'joint': n, 'available': True, 'torqueEnabled': True, 'angleDegrees': a, 'isMoving': moving}
+                       for n, a in enumerate(angles, 1)],
+            'currentXYZ': {'x': 300.0, 'y': 300.0, 'z': 100.0}}
+
+    def start_joint_home(self, sent=None, reply=None):
+        """first look, then a Home command with the bridge faked; returns the list of bridge commands."""
+        sent = [] if sent is None else sent
+
+        def fake(payload):
+            sent.append(payload)
+            return reply(payload) if reply else {'type': 'success'}
+        p1 = mock.patch.object(app, 'send_robot_arm_command', side_effect=fake)
+        p2 = mock.patch.object(app, '_refresh_bridge_status', return_value=True)
+        p1.start(); p2.start()
+        self.addCleanup(p1.stop); self.addCleanup(p2.stop)
+        self.first_look()
+        self.command(1, 'home')
+        return sent
+
+    def poll_joint_home(self):
+        app.plc_auto_backend_state['joint_home']['last_poll'] = 0.0      # make the next tick poll
+        app.plc_auto_backend_tick()
+        return app.plc_handshake_machine.snapshot()
+
+    def test_home_command_sends_every_joint_to_zero_and_no_xyz_move(self):
+        sent = self.start_joint_home()
+        moves = [c for c in sent if c['command'] == 'moveJoint']
+        self.assertEqual([(m['joint'], m['angle'], m['speed']) for m in moves],
+                         [(n, 0.0, app.HOME_JOINT_SPEED_STEPS_PER_SEC) for n in range(1, 7)])
+        self.assertEqual(app.plc_handshake_machine.state, hs.MOVE_MOVING)
+        self.assertFalse(self.ik.called)
+
+    def test_home_is_done_when_every_joint_is_within_tolerance(self):
+        self.start_joint_home()
+        self.joints_at([1.0, -2.0, 0.5, 0.0, 2.9, -1.0], moving=True)
+        snap = self.poll_joint_home()
+        self.assertEqual(snap['move_state'], hs.MOVE_DONE)
+        self.assertFalse(self.ik.called)
+
+    def test_home_is_not_done_while_one_joint_is_still_far(self):
+        self.start_joint_home()
+        self.joints_at([0.0, 0.0, 0.0, 0.0, 0.0, 40.0], moving=True)
+        self.assertEqual(self.poll_joint_home()['move_state'], hs.MOVE_MOVING)
+
+    def test_home_can_leave_j6_alone_by_config(self):
+        CFG['robot_arm']['handshake_home_include_j6'] = False
+        self.addCleanup(CFG['robot_arm'].pop, 'handshake_home_include_j6', None)
+        sent = self.start_joint_home()
+        self.assertEqual([c['joint'] for c in sent if c['command'] == 'moveJoint'], [1, 2, 3, 4, 5])
+        self.joints_at([0.0, 0.0, 0.0, 0.0, 0.0, 40.0], moving=True)
+        self.assertEqual(self.poll_joint_home()['move_state'], hs.MOVE_DONE)
+
+    def test_home_that_stops_short_fails_as_stalled(self):
+        self.start_joint_home()
+        self.joints_at([0.0, 0.0, 10.0, 0.0, 0.0, 0.0], moving=False)
+        app.plc_auto_backend_state['joint_home']['t0'] -= 5.0                # past the 1.5 s settle time
+        snaps = [self.poll_joint_home() for _ in range(3)]
+        self.assertEqual((snaps[-1]['move_state'], snaps[-1]['fail_reason']), (hs.MOVE_FAILED, hs.FAIL_STALLED))
+        self.assertEqual(snaps[0]['move_state'], hs.MOVE_MOVING)             # needed 3 idle polls in a row
+
+    def test_home_that_takes_too_long_fails_as_timeout(self):
+        self.start_joint_home()
+        self.joints_at([0.0, 0.0, 30.0, 0.0, 0.0, 0.0], moving=True)
+        app.plc_auto_backend_state['joint_home']['t0'] -= app.HOME_JOINT_TIMEOUT_S + 1
+        snap = self.poll_joint_home()
+        self.assertEqual((snap['move_state'], snap['fail_reason']), (hs.MOVE_FAILED, hs.FAIL_TIMEOUT))
+
+    def test_home_refused_by_the_bridge_fails_with_bridge_error(self):
+        sent = self.start_joint_home(reply=lambda p: {'type': 'error', 'message': 'no'} if p['joint'] == 2 else {'type': 'success'})
+        snap = app.plc_handshake_machine.snapshot()
+        self.assertEqual((snap['move_state'], snap['fail_reason']), (hs.MOVE_FAILED, hs.FAIL_BRIDGE_ERROR))
+
+    def test_clearing_the_home_bit_mid_move_aborts_and_goes_idle(self):
+        self.start_joint_home()
+        snap = self.command(0)
+        self.assertEqual(snap['move_state'], hs.MOVE_IDLE)
+        self.assertEqual(self.abort.call_count, 1)
+        self.assertIsNone(app.plc_auto_backend_state['joint_home'])
+
+    def test_a_second_home_command_starts_a_fresh_joint_move(self):
+        sent = self.start_joint_home()
+        self.command(0)
+        sent.clear()
+        self.command(2, 'home')
+        self.assertEqual(len([c for c in sent if c['command'] == 'moveJoint']), 6)
+
+    def test_joint_zero_home_can_be_switched_off_for_the_xyz_route(self):
+        self.xyz_home()
+        self.first_look()
+        with mock.patch.object(app, 'send_robot_arm_command') as send:
+            self.command(1, 'home')
+        self.assertFalse(send.called)                      # no joint moves
+        self.assertTrue(self.ik.called)                    # the XYZ route ran instead
+
+    # ---- other stations use the Pi's taught positions, not the PLC's XYZ ----
+    def test_taught_final_for_each_station(self):
+        taught = app._taught_point
+        for station, name in (('pickup', 'pickup'), ('quarantine', 'inspection'), ('home', 'home')):
+            cache = make_cache()
+            cache[f'db125_{station}_command'] = True
+            self.assertEqual(app._hs_taught_final(cache),
+                             (taught(name)['x'], taught(name)['y'], taught(name)['z']))
+
+    def test_pallet_cell_offset_is_added_to_the_taught_pallet_point(self):
+        cache = make_cache()
+        cache.update({'db125_pallet_command': True, 'pallet_home_x': 200, 'pallet_home_y': 20, 'pallet_home_z': 100,
+                      'db125_target_x': 240, 'db125_target_y': 60, 'db125_target_z': 100})    # 3rd column, 3rd row
+        t = app._taught_point('pallet')
+        self.assertEqual(app._hs_taught_final(cache), (t['x'] + 40, t['y'] + 40, t['z'] + 0))
+
+    def test_first_pallet_cell_is_exactly_the_taught_point(self):
+        cache = make_cache()
+        cache.update({'db125_pallet_command': True, 'pallet_home_x': 200, 'pallet_home_y': 20, 'pallet_home_z': 100,
+                      'db125_target_x': 200, 'db125_target_y': 20, 'db125_target_z': 100})
+        t = app._taught_point('pallet')
+        self.assertEqual(app._hs_taught_final(cache), (t['x'], t['y'], t['z']))
+
+    def test_a_huge_pallet_offset_is_ignored(self):
+        cache = make_cache()
+        cache.update({'db125_pallet_command': True, 'pallet_home_x': 1, 'pallet_home_y': 1, 'pallet_home_z': 1,
+                      'db125_target_x': 900, 'db125_target_y': 1, 'db125_target_z': 1})
+        t = app._taught_point('pallet')
+        self.assertEqual(app._hs_taught_final(cache), (t['x'], t['y'], t['z']))
+
+    def test_no_station_or_two_stations_gives_no_taught_final(self):
+        self.assertIsNone(app._hs_taught_final(make_cache()))
+        cache = make_cache(); cache['db125_pickup_command'] = cache['db125_pallet_command'] = True
+        self.assertIsNone(app._hs_taught_final(cache))
+
+    def test_taught_positions_can_be_switched_off_in_config(self):
+        CFG['robot_arm']['handshake_use_taught_positions'] = False
+        self.addCleanup(CFG['robot_arm'].pop, 'handshake_use_taught_positions', None)
+        cache = make_cache(); cache['db125_pickup_command'] = True
+        self.assertIsNone(app._hs_taught_final(cache))
+
+    def test_a_pickup_move_is_planned_to_the_taught_pickup_not_the_plc_xyz(self):
+        self.first_look()
+        self.command(1, 'pickup')                           # PLC target in make_cache is (206, 4, 237)
+        wps = app.plc_auto_backend_state['route']['waypoints']
+        t = app._taught_point('pickup')
+        self.assertEqual(wps[-1], (t['x'], t['y'], t['z']))
+        self.assertNotEqual(wps[-1], (206, 4, 237))
 
     # ---- hold in place after an abort ----
     def bridge(self, joints=None, collision=None, move_reply=None):

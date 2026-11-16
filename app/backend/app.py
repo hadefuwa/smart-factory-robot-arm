@@ -1217,6 +1217,7 @@ def _apply_auto_move_gate(reason: Any) -> None:
         plc_auto_backend_state['error_backoff_until'] = 0.0
         plc_auto_backend_state['last_sent_target_key'] = None
         plc_auto_backend_state['route'] = None
+        plc_auto_backend_state['joint_home'] = None
         try:
             queue_invalid_target(False)
         except Exception:
@@ -1277,12 +1278,144 @@ def _reset_auto_move_state() -> None:
     plc_auto_backend_state['error_backoff_until'] = 0.0
     plc_auto_backend_state['last_sent_target_key'] = None
     plc_auto_backend_state['route'] = None
+    plc_auto_backend_state['joint_home'] = None
 
 
 def _route_complete() -> bool:
     """True once the planned route's last waypoint has been reached."""
     route = plc_auto_backend_state.get('route')
     return bool(route) and route['idx'] >= len(route['waypoints'])
+
+
+HS_PALLET_CELL_OFFSET_MAX_MM = 100.0     # sanity limit: the PLC grid is 4 x 3 cells, 20 mm apart
+
+
+def _hs_single_station(cache: Dict[str, Any]):
+    """The one station whose command bit is set ('home' / 'pickup' / 'pallet' / 'quarantine'), else None."""
+    asserted = [s for s, key in (('home', 'db125_home_command'), ('pickup', 'db125_pickup_command'),
+                                 ('pallet', 'db125_pallet_command'), ('quarantine', 'db125_quarantine_command'))
+                if cache.get(key)]
+    return asserted[0] if len(asserted) == 1 else None
+
+
+def _hs_taught_final(cache: Dict[str, Any]):
+    """Final (x, y, z) for a handshake move taken from the Pi's TAUGHT positions, or None to fall back
+    to the PLC's XYZ.
+
+    The PLC's own coordinates are wrong for this arm (owner, 2026-11-16: the live taught positions are
+    far from them, and every handshake move went to the PLC's XYZ instead). So the PLC only chooses
+    the station; the Pi resolves where that is:
+      - pickup     -> taught 'pickup'
+      - quarantine -> taught 'inspection'
+      - home       -> taught 'home'
+      - pallet     -> taught 'pallet' plus the PLC's cell offset (PLC target minus the PLC's
+                      Pallet.Home, DB123), so the 4 x 3 cube grid still works.
+    Switch off with config robot_arm.handshake_use_taught_positions = false."""
+    try:
+        if not bool((load_config().get('robot_arm') or {}).get('handshake_use_taught_positions', True)):
+            return None
+    except (TypeError, ValueError):
+        pass
+    station = _hs_single_station(cache)
+    if station is None:
+        return None
+    if station == 'home':
+        return _xyz_tuple(_taught_point('home'))
+    if station == 'pickup':
+        return _xyz_tuple(_taught_point('pickup'))
+    if station == 'quarantine':
+        return _xyz_tuple(_taught_point('inspection'))
+    # pallet: taught pallet point + the PLC's offset from its own first cell
+    base = _taught_point('pallet')
+    dx = dy = dz = 0.0
+    try:
+        tx, ty, tz = (float(cache.get('db125_target_x')), float(cache.get('db125_target_y')),
+                      float(cache.get('db125_target_z')))
+        hx, hy, hz = (float(cache.get('pallet_home_x')), float(cache.get('pallet_home_y')),
+                      float(cache.get('pallet_home_z')))
+        if (hx, hy, hz) != (0.0, 0.0, 0.0):
+            d = (tx - hx, ty - hy, tz - hz)
+            if max(abs(v) for v in d) <= HS_PALLET_CELL_OFFSET_MAX_MM:
+                dx, dy, dz = d
+            else:
+                logger.warning('pallet cell offset %s is larger than %.0f mm; using the first cell',
+                               d, HS_PALLET_CELL_OFFSET_MAX_MM)
+    except (TypeError, ValueError):
+        pass
+    return (base['x'] + dx, base['y'] + dy, base['z'] + dz)
+
+
+HS_HOME_POLL_S = 0.3
+
+
+def _hs_joint_home_cfg():
+    """(enabled, include_j6) for the handshake Home: config robot_arm.handshake_home_joint_zero
+    (default true) and robot_arm.handshake_home_include_j6 (default true)."""
+    try:
+        ra = load_config().get('robot_arm') or {}
+        return bool(ra.get('handshake_home_joint_zero', True)), bool(ra.get('handshake_home_include_j6', True))
+    except (TypeError, ValueError):
+        return True, True
+
+
+def _hs_joint_home_tick(cache: Dict[str, Any]) -> None:
+    """Handshake Home = every joint to 0 deg (a joint-space move, not an XYZ route).
+
+    The PLC's Home bit now means "joint-zero Home" and carries no coordinates; the Pi does the
+    move itself. First call (after the command was accepted): send moveJoint 0 deg to J1..J5 (and
+    J6 unless config says otherwise) at HOME_JOINT_SPEED_STEPS_PER_SEC. Later calls (every
+    HS_HOME_POLL_S): DONE when every joint is within HOME_JOINT_TOL_DEG of 0; FAILED / STALLED if
+    nothing is moving for 3 polls and it has not arrived; FAILED / TIMEOUT after
+    HOME_JOINT_TIMEOUT_S. An abort or a superseding command goes through _abort_arm_path as usual."""
+    st = plc_auto_backend_state.get('joint_home')
+    now = time.time()
+    wanted = list(range(1, 7 if _hs_joint_home_cfg()[1] else 6))
+    if st is None:
+        try:
+            with robot_arm_bridge_lock:
+                ws = robot_arm_bridge_state.get('ws')
+                if not (ws and robot_arm_bridge_state.get('connected')):
+                    raise RuntimeError('Robot arm bridge not connected')
+                ws.settimeout(10)
+                try:
+                    for j in wanted:
+                        resp = send_robot_arm_command({'command': 'moveJoint', 'joint': j, 'angle': 0.0,
+                                                       'speed': HOME_JOINT_SPEED_STEPS_PER_SEC})
+                        if (resp or {}).get('type') not in ('success', 'moving'):
+                            raise RuntimeError('J{} refused: {}'.format(j, (resp or {}).get('message') or (resp or {}).get('type')))
+                finally:
+                    ws.settimeout(3)
+        except Exception as e:
+            _hs_fail(_plc_hs.FAIL_BRIDGE_ERROR, 'joint home not started: {}'.format(e))
+            return
+        plc_auto_backend_state['joint_home'] = {'t0': now, 'last_poll': now, 'idle_polls': 0}
+        log_event('handshake', 'joint_home_started',
+                  'Home: joints {} to 0 deg'.format(','.join('J%d' % j for j in wanted)),
+                  severity=SEVERITY_INFO, joints=wanted)
+        return
+    if now - st['last_poll'] < HS_HOME_POLL_S:
+        return
+    st['last_poll'] = now
+    if now - st['t0'] > HOME_JOINT_TIMEOUT_S:
+        _hs_fail(_plc_hs.FAIL_TIMEOUT, 'joint home timed out after {:.0f} s'.format(HOME_JOINT_TIMEOUT_S))
+        return
+    if not _refresh_bridge_status():
+        return
+    joints = ((robot_arm_bridge_state.get('last_status') or {}).get('joints')) or []
+    arm = [j for j in joints if j.get('joint') in wanted]
+    if len(arm) < len(wanted):
+        return
+    worst = max(abs(float(j.get('angleDegrees', 0.0))) for j in arm)
+    if worst <= HOME_JOINT_TOL_DEG:
+        if plc_handshake_machine.complete():
+            _reset_auto_move_state()
+            log_event('handshake', 'done', 'cmd_id {} DONE (joint-zero Home, worst joint {:.1f} deg)'.format(
+                plc_handshake_machine.ack_id, worst), severity=SEVERITY_INFO, cmd_id=plc_handshake_machine.ack_id)
+        return
+    moving = any(j.get('isMoving') for j in arm)
+    st['idle_polls'] = st['idle_polls'] + 1 if (not moving and now - st['t0'] > 1.5) else 0
+    if st['idle_polls'] >= 3:
+        _hs_fail(_plc_hs.FAIL_STALLED, 'joint home stopped {:.1f} deg short of zero'.format(worst))
 
 
 def _abort_arm_path(reason: str) -> None:
@@ -1548,6 +1681,12 @@ def plc_auto_backend_tick():
     if hs_active and not plc_handshake_machine.moving:
         return
 
+    # Handshake Home is a joint-space move to 0 deg on every joint, not an XYZ route.
+    if hs_active and _hs_single_station(cache) == 'home' and _hs_joint_home_cfg()[0]:
+        _apply_auto_move_gate(None)       # release 'handshake_idle' so the next idle tick clears state again
+        _hs_joint_home_tick(cache)
+        return
+
     # Operator-intent + dead-bus gate. Without this the loop drives any value
     # sitting in DB125.target_x/y/z whether or not the PLC HMI is asking, and
     # storms moveToXYZ at a dark TTL bus, pulsing invalid_target on every
@@ -1564,6 +1703,12 @@ def plc_auto_backend_tick():
 
     if x_final is None or y_final is None or z_final is None:
         return
+
+    if hs_active:
+        # The PLC only picks the station; the Pi's taught positions say where it is.
+        taught_final = _hs_taught_final(cache)
+        if taught_final is not None:
+            x_final, y_final, z_final = taught_final
 
     # Obstacle avoidance: lift clear of the current station, hop via home, come
     # in from the target's "above" point and go down. One waypoint per tick; the
