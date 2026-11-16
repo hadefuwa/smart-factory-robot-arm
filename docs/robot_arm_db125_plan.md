@@ -139,9 +139,17 @@ Method note: the TIA tools available to Claude cannot force values online, so st
 written to DB125 byte 22 from the Pi with snap7 (read-modify-write, left cleared). The Pi's
 `/api/robot-arm/manual-override` (180 s, self-expiring) pauses auto-move for this kind of test.
 
-## 7. Phase 2: the Pi acts on `cmd_id` (design; in progress)
+## 7. Phase 2: the Pi acts on `cmd_id` (built 2026-11-16; offline-tested; not yet run on the arm)
 
 Goal: the Pi acknowledges `cmd_id`, reports DONE / FAILED with a reason, and stops on `cmd_id = 0`.
+
+**Status:** code written, 47 unit/tick tests pass, deployed inert (`use_handshake` is FALSE, so the Pi
+behaves exactly as before). **Not yet tested against the real arm or PLC.** Do not set
+`use_handshake` TRUE until the live test in section 9 has been done with someone at the arm.
+
+Files: `plc_handshake.py` (`HandshakeMachine`), `app.py` (`_hs_*` helpers and hooks in
+`plc_auto_backend_tick`), `plc_worker.py` (HS read folded into the main DB125 read),
+`test_plc_handshake.py`, `test_handshake_tick.py` (drives the real tick with a faked arm).
 
 Mode switch: handshake mode is active only when the PLC's `use_handshake` bit is TRUE **and** the HS
 block is available **and** config `robot_arm.plc_handshake_enabled` is not false (kill switch,
@@ -167,10 +175,26 @@ During a move: arrival of the last route waypoint → DONE; the 15 s stale-targe
 a blocker appearing mid-move → its code. No auto-retry after a failure in handshake mode: the PLC
 decides.
 
-Planned hooks in `plc_auto_backend_tick` (`app.py`): the handshake check right after the PLC-connected
-check (before the manual-override and interlock early returns, so those become acknowledged failures
-instead of silence); a DONE check after the route waypoint is computed; failure hooks at the
-timeout, bad-response and exception branches; `speed_used` set from the clamped speed.
+Hooks in `plc_auto_backend_tick` (`app.py`):
+- `_hs_update` right after the PLC-connected check, **before** the manual-override and interlock early
+  returns, so those become acknowledged failures instead of silence. It only does bookkeeping and
+  never moves the arm; the existing safety code (torque-off, bridge reconnect) still runs after it.
+- A second check after the interlock code: only a MOVING command may reach the motion code. IDLE,
+  ignored, DONE and FAILED all stop there, so nothing is retried and a held bit never restarts a
+  finished move.
+- DONE when the planned route's last waypoint is reached (`_route_complete`). An arm already at the
+  target reports DONE without moving.
+- Failure hooks at the stale-target timeout (TIMEOUT), bad bridge response (mapped by
+  `_hs_reason_for_response`: `ikFailed` → INVALID_TARGET, `stall` → STALLED, collision/overload →
+  COLLISION, anything else → BRIDGE_ERROR) and both exception branches (BRIDGE_ERROR).
+- `speed_used` is set from the clamped speed actually sent.
+- Worker: once DB125.HS is known to exist, bytes 0..48 are read in **one** request, so `cmd_id` is
+  always consistent with the station bits and target the PLC wrote in the same scan. A failed read
+  clears the "HS available" flag and re-probes after the reconnect.
+- The legacy `invalid_target` bit still follows IK failures (so FB2's Fault13 still works in both modes).
+
+Not done on purpose: the tighter final-waypoint tolerance (arrival still uses the existing
+`arrival_tolerance_mm`).
 
 Rollout order:
 1. PLC FB11 + DB extension (done).
@@ -181,8 +205,8 @@ Rollout order:
 
 ## 8. Open items and known gaps
 
-- **Phase 2 not finished.** Until it is built and tested, `ack_id` is always 0 and `use_handshake`
-  must stay FALSE.
+- **Phase 2 is untested on hardware.** Offline tests only. `use_handshake` must stay FALSE until the
+  live test (section 9) passes.
 - **Fault21 has no HMI text.** The fault popup counts it but shows no description.
 - **FB8 NW9 "Command Clean Up"** was not read in detail; the `cmd_id` logic assumes the station bit
   stays held for the whole move (as the level-triggered Pi needs today).
@@ -196,3 +220,24 @@ Rollout order:
 - PLC docs: add FB11 to the HTML guide and `OB1 - Main.md`; change `HS` to `Handshake` if the TIA
   rename is kept.
 - Pi docs: this file is the record; `CLAUDE.md` PLC-data-block table does not yet mention the HS block.
+
+## 9. Live test plan for phase 2 (to do, with the arm clear and someone present)
+
+Tools: the TIA tools available to Claude cannot force values online, so `use_handshake` and station
+bits are written from the Pi with snap7 (see section 6). Always leave them cleared / FALSE afterwards.
+
+1. **No motion, failure path.** Pi manual override ON (`POST /api/robot-arm/manual-override`, 180 s).
+   Set `use_handshake` TRUE, then a station bit. Expect `ack_id = cmd_id`, `move_state` 3,
+   `fail_reason` 7. Clear the bit: all back to 0. **Expect the PLC to raise Fault21** (reason 7 is
+   not 1); reset it with the HMI Reset button.
+2. **No motion, DONE path.** With the arm already at the taught home, command Home: expect
+   `ack_id = cmd_id`, `move_state` 2 immediately, arm does not move.
+3. **Stale command at boot.** Hold a station bit, restart `smart-factory.service`: the Pi must not
+   move or ack; the PLC raises Fault21 after 2 s; clearing the bit clears the state.
+4. **Real move.** Arm clear, auto-move on, Pickup or Pallet: expect MOVING then DONE. Check the
+   route in the Pi's `auto_move` events and that `speed_used` is correct.
+5. **Abort.** Start a real move, then clear the station bit: the Pi stops sending waypoints and
+   reports IDLE / `ack_id` 0.
+6. **E-stop mid-move.** Expect FAILED / 5, torque off as before.
+7. Only then set `use_handshake` TRUE in the PLC (a one-line change to make permanent, or a TIA
+   watch-table modify) and run a normal sorting cycle.

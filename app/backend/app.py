@@ -391,6 +391,10 @@ plc_auto_backend_state = {
     'no_command_since': 0.0,        # time.time() when we first saw zero command bits (0 = currently commanded)
     'route': None,                  # Planned waypoints for the current PLC target (see _next_route_waypoint)
 }
+# cmd_id / ack_id handshake with the PLC (DB125.HS). Only used while the PLC's
+# use_handshake bit is TRUE; see plc_handshake.py and docs/robot_arm_db125_plan.md.
+import plc_handshake as _plc_hs
+plc_handshake_machine = _plc_hs.HandshakeMachine()
 PLC_AUTO_TARGET_TOLERANCE_MM = 5
 PLC_AUTO_RESEND_INTERVAL_S = 2.0
 PLC_AUTO_ERROR_BACKOFF_BASE_S = 2.0      # First-failure backoff
@@ -1217,14 +1221,111 @@ def _apply_auto_move_gate(reason: Any) -> None:
                   severity=SEVERITY_INFO, previous_reason=prev)
 
 
-def _plc_handshake_status() -> Dict[str, int]:
-    """Informational move state for DB125.HS (phase 1).
+def _hs_mode_active(cache: Dict[str, Any]) -> bool:
+    """True when the cmd_id handshake drives the arm: the PLC has switched
+    use_handshake on, DB125.HS exists, and the kill switch
+    config robot_arm.plc_handshake_enabled (default true) is not false."""
+    if not cache or not cache.get('db125_hs_available') or not cache.get('db125_hs_use_handshake'):
+        return False
+    try:
+        return bool((load_config().get('robot_arm') or {}).get('plc_handshake_enabled', True))
+    except (TypeError, ValueError):
+        return True
 
-    The Pi publishes this but does NOT acknowledge any cmd_id yet (ack_id stays 0),
-    so the PLC ignores it. MOVING while an auto-move target is in flight, else IDLE.
-    DONE / FAILED and fail_reason arrive with the cmd_id handshake itself.
+
+def _hs_station_count(cache: Dict[str, Any]) -> int:
+    return sum(1 for key in ('db125_home_command', 'db125_pickup_command',
+                             'db125_pallet_command', 'db125_quarantine_command') if cache.get(key))
+
+
+def _hs_blocker(cache: Dict[str, Any]) -> int:
+    """fail_reason code for whatever currently stops the arm moving, or 0.
+    Checked once per new command and every tick while a move runs."""
+    if not bool(cache.get('system_safety_ok', False)):
+        return _plc_hs.FAIL_SAFETY
+    if not bool(robot_arm_bridge_state.get('connected', False)):
+        return _plc_hs.FAIL_ARM_OFFLINE
+    try:
+        enabled = bool((load_config().get('robot_arm') or {}).get('plc_auto_move_enabled', True))
+    except (TypeError, ValueError):
+        enabled = True
+    if _manual_override_active() or not enabled:
+        return _plc_hs.FAIL_NOT_ENABLED
+    if _collision_latch():
+        return _plc_hs.FAIL_LOCKED_OUT if collision_auto_restart_state.get('locked_out') else _plc_hs.FAIL_COLLISION
+    last_status = robot_arm_bridge_state.get('last_status') or {}
+    joints = last_status.get('joints') if isinstance(last_status, dict) else None
+    if isinstance(joints, list) and joints and not any(isinstance(j, dict) and j.get('available') for j in joints):
+        return _plc_hs.FAIL_ARM_OFFLINE
+    return _plc_hs.FAIL_NONE
+
+
+def _reset_auto_move_state() -> None:
+    """Forget the current route / target so the next move plans from where the arm is."""
+    plc_auto_backend_state['active_target_key'] = None
+    plc_auto_backend_state['active_target_set_at'] = 0.0
+    plc_auto_backend_state['consecutive_errors'] = 0
+    plc_auto_backend_state['error_backoff_until'] = 0.0
+    plc_auto_backend_state['last_sent_target_key'] = None
+    plc_auto_backend_state['route'] = None
+
+
+def _route_complete() -> bool:
+    """True once the planned route's last waypoint has been reached."""
+    route = plc_auto_backend_state.get('route')
+    return bool(route) and route['idx'] >= len(route['waypoints'])
+
+
+def _hs_update(cache: Dict[str, Any]) -> None:
+    """Feed the PLC's cmd_id to the handshake machine (handshake mode only).
+    Bookkeeping and logging only: it never moves the arm, and the caller keeps
+    running the normal safety interlock code after it."""
+    m = plc_handshake_machine
+    blocker = _hs_blocker(cache)
+    cmd_id = cache.get('db125_hs_cmd_id') or 0
+    result = m.on_cmd(cmd_id, _hs_station_count(cache), blocker)
+    if result == 'idle':
+        _apply_auto_move_gate('handshake_idle')     # clears route / target, same as the legacy no-command gate
+    elif result == 'accepted':
+        _reset_auto_move_state()
+        log_event('handshake', 'accepted', f'cmd_id {cmd_id} accepted', severity=SEVERITY_INFO, cmd_id=cmd_id)
+    elif result == 'rejected':
+        _reset_auto_move_state()
+        log_event('handshake', 'rejected', f'cmd_id {cmd_id} failed at once, reason {m.reason}',
+                  severity=SEVERITY_WARN, cmd_id=cmd_id, fail_reason=m.reason)
+    elif result == 'active' and blocker:
+        _hs_fail(blocker, 'blocked while moving')
+
+
+def _hs_fail(reason: int, detail: str = '') -> None:
+    """Report the current handshake move as FAILED (no-op unless one is MOVING)."""
+    if plc_handshake_machine.fail(reason):
+        _reset_auto_move_state()
+        log_event('handshake', 'failed',
+                  f'cmd_id {plc_handshake_machine.ack_id} FAILED, reason {reason} ({detail})',
+                  severity=SEVERITY_WARN, cmd_id=plc_handshake_machine.ack_id, fail_reason=reason, detail=detail)
+
+
+def _hs_reason_for_response(resp_type: str) -> int:
+    t = str(resp_type or '').lower()
+    if t == 'ikfailed':
+        return _plc_hs.FAIL_INVALID_TARGET
+    if t == 'stall':
+        return _plc_hs.FAIL_STALLED
+    if 'collision' in t or 'overload' in t:
+        return _plc_hs.FAIL_COLLISION
+    return _plc_hs.FAIL_BRIDGE_ERROR
+
+
+def _plc_handshake_status() -> Dict[str, int]:
+    """What the worker publishes to DB125.HS bytes 34..45 (besides the heartbeat).
+
+    Handshake mode: the machine's ack_id / move_state / fail_reason / speed_used.
+    Otherwise (today): informational only with ack_id 0, so the PLC ignores it.
     """
     from plc_handshake import MOVE_IDLE, MOVE_MOVING, FAIL_NONE
+    if _hs_mode_active(get_plc_cache() or {}):
+        return plc_handshake_machine.snapshot()
     moving = bool(plc_auto_backend_state.get('active_target_key')) or bool(plc_auto_backend_state.get('move_in_flight'))
     speed = 0
     if moving:
@@ -1232,7 +1333,8 @@ def _plc_handshake_status() -> Dict[str, int]:
             speed = int(_clamp_speed(float((get_plc_cache() or {}).get('db125_speed') or 1500)))
         except (TypeError, ValueError):
             speed = 0
-    return {'move_state': MOVE_MOVING if moving else MOVE_IDLE, 'fail_reason': FAIL_NONE, 'speed_used': speed}
+    return {'ack_id': 0, 'move_state': MOVE_MOVING if moving else MOVE_IDLE,
+            'fail_reason': FAIL_NONE, 'speed_used': speed}
 
 
 def _manual_override_remaining_seconds() -> int:
@@ -1280,6 +1382,16 @@ def plc_auto_backend_tick():
     if not cache or not cache.get('connected', False):
         return
 
+    # cmd_id handshake (only while the PLC has use_handshake on). Bookkeeping here,
+    # BEFORE the override / interlock early returns, so those become acknowledged
+    # failures instead of silence. It never moves the arm; the safety code below
+    # still runs. Motion is allowed further down only for an accepted (MOVING) command.
+    hs_active = _hs_mode_active(cache)
+    if hs_active:
+        _hs_update(cache)
+    else:
+        plc_handshake_machine.disarm()
+
     if _manual_override_active():
         return
 
@@ -1316,6 +1428,12 @@ def plc_auto_backend_tick():
             pass
         return
 
+    # Handshake mode: only a command the Pi accepted (MOVING) may move the arm.
+    # IDLE, ignored (stale id), DONE and FAILED all stop here, so nothing is retried
+    # after a failure and a held station bit never restarts a finished move.
+    if hs_active and not plc_handshake_machine.moving:
+        return
+
     # Operator-intent + dead-bus gate. Without this the loop drives any value
     # sitting in DB125.target_x/y/z whether or not the PLC HMI is asking, and
     # storms moveToXYZ at a dark TTL bus, pulsing invalid_target on every
@@ -1338,6 +1456,19 @@ def plc_auto_backend_tick():
     # next tick advances once the arm has reached it. See _plan_route.
     x, y, z = _next_route_waypoint(cache, x_final, y_final, z_final)
     via_home = (x, y, z) != (x_final, y_final, z_final)
+
+    if hs_active:
+        # speed actually used, after the Pi's clamp (what the PLC sees as speed_used)
+        try:
+            plc_handshake_machine.speed_used = int(round(_clamp_speed(float(speed))))
+        except (TypeError, ValueError):
+            pass
+        if _route_complete():
+            if plc_handshake_machine.complete():
+                _reset_auto_move_state()
+                log_event('handshake', 'done', f'cmd_id {plc_handshake_machine.ack_id} DONE',
+                          severity=SEVERITY_INFO, cmd_id=plc_handshake_machine.ack_id)
+            return
 
     target_key = '{}|{}|{}|{}'.format(x, y, z, speed)
     active_target_key = plc_auto_backend_state.get('active_target_key')
@@ -1392,6 +1523,8 @@ def plc_auto_backend_tick():
                 except Exception:
                     pass
                 _trigger_auto_move_backoff('stale active_target (arm did not reach tolerance)')
+                if hs_active:
+                    _hs_fail(_plc_hs.FAIL_TIMEOUT, 'arm did not reach the waypoint in time')
             return
 
     if plc_auto_backend_state['last_sent_target_key'] == target_key:
@@ -1443,6 +1576,8 @@ def plc_auto_backend_tick():
                         plc_auto_backend_state['active_target_key'] = None
                         plc_auto_backend_state['active_target_set_at'] = 0.0
                         _trigger_auto_move_backoff(f'response type={resp_type}')
+                        if hs_active:
+                            _hs_fail(_hs_reason_for_response(resp_type), f'bridge response {resp_type}')
                     ik_failed = response.get('type') in ('ikFailed', 'error')
                     try:
                         queue_invalid_target(ik_failed)
@@ -1463,6 +1598,8 @@ def plc_auto_backend_tick():
                     plc_auto_backend_state['active_target_key'] = None
                     plc_auto_backend_state['active_target_set_at'] = 0.0
                     _trigger_auto_move_backoff(f'exception: {e}')
+                    if hs_active:
+                        _hs_fail(_plc_hs.FAIL_BRIDGE_ERROR, f'exception: {e}')
                     logger.warning('PLC auto-move backend: move failed: %s', e)
                 finally:
                     try:
@@ -1471,6 +1608,8 @@ def plc_auto_backend_tick():
                         pass
     except Exception as e:
         _trigger_auto_move_backoff(f'outer exception: {e}')
+        if hs_active:
+            _hs_fail(_plc_hs.FAIL_BRIDGE_ERROR, f'unexpected error: {e}')
         logger.warning('PLC auto-move backend: unexpected error: %s', e)
     finally:
         plc_auto_backend_state['move_in_flight'] = False

@@ -829,7 +829,13 @@ class PLCWorker:
                 try:
                     main_data = self.client.db_read(self.main_db_number, 0, self.main_db_total_size)
                     camera_data = self.client.db_read(self.camera_db_number, 0, self.camera_db_total_size)
-                    robot_data = self.client.db_read(self.robot_db_number, 0, self.robot_db_total_size)
+                    # Once DB125.HS is known to exist, read it in the SAME request as the
+                    # station bits / target (bytes 0..48) so cmd_id is always consistent
+                    # with the bits and XYZ the PLC wrote in that scan.
+                    robot_read_len = max(self.robot_db_total_size,
+                                         plc_handshake.HS_OFFSET + plc_handshake.HS_READ_LEN) \
+                        if self._hs_available else self.robot_db_total_size
+                    robot_data = self.client.db_read(self.robot_db_number, 0, robot_read_len)
                     self._decode_main_db(main_data)
                     self._decode_camera_db(camera_data)
                     self._decode_robot_db(robot_data)
@@ -839,6 +845,8 @@ class PLCWorker:
                 except Exception as e:
                     logger.error(f"PLC DB read error: {e}", exc_info=True)
                     self.stats['read_errors'] += 1
+                    self._hs_available = False      # re-probe DB125.HS after the reconnect
+                    self._hs_next_probe = 0.0
                     if _prev_plc_connected:
                         log_event('plc', 'plc_disconnected',
                                   f'PLC DB read failed at {self.plc_ip}',
@@ -1048,6 +1056,12 @@ class PLCWorker:
             self.cache['db125_max_temperature'] = self._robot_real(data, 'max_temperature')
             self.cache['db125_min_voltage'] = self._robot_real(data, 'min_voltage')
             self.cache['db125_max_load_pct'] = self._robot_real(data, 'max_load_pct')
+            # DB125.HS comes from the same read when it is known to exist.
+            if self._hs_available and len(data) >= plc_handshake.HS_OFFSET + plc_handshake.HS_READ_LEN:
+                hs = plc_handshake.parse_block(bytes(data[plc_handshake.HS_OFFSET:]))
+                self.cache['db125_hs_available'] = True
+                for key, value in hs.items():
+                    self.cache[f'db125_hs_{key}'] = value
 
     def _update_camera_connected(self):
         """Update camera connected status in PLC"""
@@ -1123,36 +1137,30 @@ class PLCWorker:
         """Publish the Pi heartbeat and interface version to DB125.HS (bytes 34..45)
         and mirror the HS block into the cache as db125_hs_*.
 
-        Throttled to the heartbeat interval. If the PLC's DB125 is still the old
-        32-byte layout the read fails; we back off 30 s and carry on, so an
-        un-updated PLC program is never disturbed. The Pi only ever writes
-        bytes 34..45, never the PLC-owned cmd_id / plc_heartbeat / use_handshake.
+        While not yet known to exist, probe with a separate read every 30 s (an old
+        32-byte DB fails the read and is left alone). Once found, the HS block is
+        read together with the rest of DB125 in the main cycle read, so this only
+        publishes. The Pi only ever writes bytes 34..45, never the PLC-owned
+        cmd_id / plc_heartbeat / use_handshake.
         """
         now = time.monotonic()
-        if not self._hs_available and now < self._hs_next_probe:
-            return
-        if self._hs_available and (now - self._hs_last_read) < plc_handshake.HEARTBEAT_INTERVAL_S:
-            return
-        self._hs_last_read = now
-        try:
-            hs = plc_handshake.parse_block(
-                self.client.db_read(self.robot_db_number, plc_handshake.HS_OFFSET, plc_handshake.HS_READ_LEN))
-        except Exception as e:
-            if self._hs_available:
-                logger.info(f"DB{self.robot_db_number}.HS not readable ({e}); handshake publishing paused")
+        if not self._hs_available:
+            if now < self._hs_next_probe:
+                return
+            try:
+                hs = plc_handshake.parse_block(
+                    self.client.db_read(self.robot_db_number, plc_handshake.HS_OFFSET, plc_handshake.HS_READ_LEN))
+            except Exception:
+                self._hs_next_probe = now + 30.0
                 with self.cache_lock:
                     self.cache['db125_hs_available'] = False
-            self._hs_available = False
-            self._hs_next_probe = now + 30.0
-            return
-
-        if not self._hs_available:
+                return
             logger.info(f"DB{self.robot_db_number}.HS found; publishing heartbeat (interface v{plc_handshake.IF_VERSION})")
-        self._hs_available = True
-        with self.cache_lock:
-            self.cache['db125_hs_available'] = True
-            for key, value in hs.items():
-                self.cache[f'db125_hs_{key}'] = value
+            self._hs_available = True
+            with self.cache_lock:
+                self.cache['db125_hs_available'] = True
+                for key, value in hs.items():
+                    self.cache[f'db125_hs_{key}'] = value
 
         status = {}
         provider = self.handshake_status_provider
@@ -1165,7 +1173,9 @@ class PLCWorker:
             move_state=int(status.get('move_state', plc_handshake.MOVE_IDLE)),
             fail_reason=int(status.get('fail_reason', plc_handshake.FAIL_NONE)),
             speed_used=int(status.get('speed_used', 0)),
-            ack_id=0,  # phase 1: never ack, so the PLC's FAILED/ack checks stay inert
+            # ack_id is 0 unless the handshake machine is active (provider supplies it),
+            # so the PLC's FAILED / ack-timeout checks stay inert in legacy mode.
+            ack_id=int(status.get('ack_id', 0)),
         )
         if block is not None:
             self.queue_write(self.robot_db_number, plc_handshake.STATUS_OFFSET,

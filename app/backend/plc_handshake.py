@@ -17,10 +17,11 @@ The Pi owns bytes 34..45 and writes them in ONE write so the PLC can never see
 a new ack_id with an old state. The Pi never writes bytes 32-33 or 46..48 (PLC
 owned). This module is pure (no snap7, no I/O) so it can be unit tested.
 
-PHASE 1 (this module as used today): heartbeat + if_version are published, and
-ack_id stays 0 so the PLC's failure logic (which needs ack_id == cmd_id) never
-fires. The motion loop does NOT act on cmd_id yet; it is still level-triggered
-on the station bits.
+PHASE 1: heartbeat + if_version are always published (HandshakeStatusPublisher).
+PHASE 2: HandshakeMachine turns cmd_id into ack_id / move_state / fail_reason.
+It is only used when the PLC's use_handshake bit is TRUE; otherwise ack_id stays 0
+and the motion loop stays level-triggered on the station bits, as before.
+See docs/robot_arm_db125_plan.md.
 """
 
 import struct
@@ -115,3 +116,85 @@ class HandshakeStatusPublisher:
             self._last_tick = now
         self._last_fields = fields
         return pack_status(ack_id, move_state, fail_reason, speed_used, self.heartbeat)
+
+
+class HandshakeMachine:
+    """Pure state machine for the cmd_id / ack_id handshake (no I/O).
+
+    The caller feeds it the PLC's cmd_id every tick (on_cmd) and reports events
+    (complete / fail) while a move runs. snapshot() is what gets published to the
+    PLC. States: IDLE -> MOVING -> DONE | FAILED; DONE / FAILED are latched until
+    the PLC changes or clears cmd_id.
+
+    A cmd_id already present when the machine is (re)armed, e.g. after a Pi restart
+    or the moment the PLC switches use_handshake on, is ignored until it changes
+    or returns to 0, so the Pi never acts on a stale command.
+    """
+
+    def __init__(self):
+        self.disarm()
+
+    def disarm(self):
+        """Mode off (or just starting): forget everything and distrust the next cmd_id."""
+        self.ack_id = 0
+        self.state = MOVE_IDLE
+        self.reason = FAIL_NONE
+        self.speed_used = 0
+        self._first_look = True
+        self._ignore_id = None
+
+    def snapshot(self) -> Dict[str, int]:
+        return {'ack_id': self.ack_id, 'move_state': self.state,
+                'fail_reason': self.reason, 'speed_used': self.speed_used}
+
+    def on_cmd(self, cmd_id: int, station_bits: int, blocker: int = FAIL_NONE) -> str:
+        """Process the PLC's current command. Returns one of:
+        'idle' (cmd_id 0, reset), 'ignored' (stale id), 'active' (moving the known id),
+        'latched' (known id already DONE / FAILED), 'accepted' (new id, move may start),
+        'rejected' (new id, failed at once; see .reason)."""
+        cmd_id = int(cmd_id or 0)
+        if cmd_id == 0:
+            self.ack_id, self.state, self.reason, self.speed_used = 0, MOVE_IDLE, FAIL_NONE, 0
+            self._first_look = False
+            self._ignore_id = None
+            return 'idle'
+        if self._first_look:
+            self._first_look = False
+            self._ignore_id = cmd_id
+            return 'ignored'
+        if self._ignore_id is not None:
+            if cmd_id == self._ignore_id:
+                return 'ignored'
+            self._ignore_id = None
+        if cmd_id == self.ack_id:
+            return 'active' if self.state == MOVE_MOVING else 'latched'
+
+        # A new command.
+        self.ack_id = cmd_id
+        self.speed_used = 0
+        if station_bits != 1:
+            self.state, self.reason = MOVE_FAILED, FAIL_INVALID_TARGET
+            return 'rejected'
+        if blocker:
+            self.state, self.reason = MOVE_FAILED, int(blocker)
+            return 'rejected'
+        self.state, self.reason = MOVE_MOVING, FAIL_NONE
+        return 'accepted'
+
+    @property
+    def moving(self) -> bool:
+        return self.state == MOVE_MOVING
+
+    def complete(self) -> bool:
+        """Mark the current move DONE. Returns False if nothing was moving."""
+        if self.state != MOVE_MOVING:
+            return False
+        self.state, self.reason = MOVE_DONE, FAIL_NONE
+        return True
+
+    def fail(self, reason: int) -> bool:
+        """Mark the current move FAILED with `reason`. Returns False if nothing was moving."""
+        if self.state != MOVE_MOVING:
+            return False
+        self.state, self.reason = MOVE_FAILED, int(reason) or FAIL_BRIDGE_ERROR
+        return True

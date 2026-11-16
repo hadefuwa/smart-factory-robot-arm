@@ -1,0 +1,226 @@
+"""Tests for the cmd_id handshake hooks in app.plc_auto_backend_tick.
+
+No PLC, arm or bridge needed: app.py is imported with the `websocket` package
+stubbed (only when it is not installed), and the cache, config and arm movement
+are faked. Run from app/backend:
+
+    python -m unittest test_handshake_tick
+"""
+
+import sys
+import unittest
+from unittest import mock
+
+try:
+    import websocket  # noqa: F401  (real package present on the Pi)
+except ModuleNotFoundError:
+    _stub = mock.MagicMock()
+    _stub.__path__ = []
+    sys.modules['websocket'] = _stub
+
+import app  # noqa: E402
+import plc_handshake as hs  # noqa: E402
+
+CFG = {'robot_arm': {'plc_auto_move_enabled': True, 'plc_handshake_enabled': True}}
+STATIONS = ('home', 'pickup', 'pallet', 'quarantine')
+
+
+def make_cache(cmd_id=0, use_handshake=True, safety_ok=True):
+    cache = {
+        'connected': True, 'system_safety_ok': safety_ok,
+        'db125_target_x': 206, 'db125_target_y': 4, 'db125_target_z': 237,
+        'db125_speed': 100,
+        'db125_hs_available': True, 'db125_hs_use_handshake': use_handshake,
+        'db125_hs_cmd_id': cmd_id,
+    }
+    for s in STATIONS:
+        cache[f'db125_{s}_command'] = False
+    return cache
+
+
+class TickTests(unittest.TestCase):
+    def setUp(self):
+        app.plc_handshake_machine.disarm()
+        app.plc_auto_backend_state.update({
+            'last_sent_target_key': None, 'move_in_flight': False, 'last_sent_at': 0.0,
+            'active_target_key': None, 'active_target_set_at': 0.0, 'consecutive_errors': 0,
+            'error_backoff_until': 0.0, 'gated_reason': None, 'no_command_since': 0.0, 'route': None})
+        app.robot_arm_bridge_state.update({
+            'connected': True, 'ws': mock.MagicMock(),
+            'last_status': {'joints': [{'joint': 1, 'available': True, 'angleDegrees': 0.0}],
+                            'currentXYZ': {'x': 300.0, 'y': 300.0, 'z': 100.0}}})
+        app.plc_manual_override_state['until'] = 0.0
+        self.cache = make_cache()
+        self.ik = mock.MagicMock(return_value={'type': 'moving'})
+        self.torque_off = mock.MagicMock()
+        patches = [
+            mock.patch.object(app, 'get_plc_cache', side_effect=lambda: self.cache),
+            mock.patch.object(app, 'load_config', side_effect=lambda: CFG),
+            mock.patch.object(app, 'log_event'),
+            mock.patch.object(app, 'queue_invalid_target'),
+            mock.patch.object(app, '_ik_and_move_to_xyz', self.ik),
+            mock.patch.object(app, '_send_safety_torque_off', self.torque_off),
+            mock.patch.object(app, '_target_position_reached', return_value=False),
+        ]
+        for p in patches:
+            p.start()
+            self.addCleanup(p.stop)
+
+    def tick(self, **cache_changes):
+        self.cache.update(cache_changes)
+        app.plc_auto_backend_tick()
+        return app.plc_handshake_machine.snapshot()
+
+    def first_look(self):
+        """The Pi has seen cmd_id 0 once, so later commands are trusted."""
+        return self.tick()
+
+    def command(self, cmd_id, *stations):
+        """The PLC issues a command: station bit(s) and cmd_id appear together."""
+        for s in STATIONS:
+            self.cache[f'db125_{s}_command'] = s in stations
+        return self.tick(db125_hs_cmd_id=cmd_id)
+
+    def put_arm_at_home(self):
+        home = app._taught_point('home')
+        app.robot_arm_bridge_state['last_status']['currentXYZ'] = {
+            'x': home['x'], 'y': home['y'], 'z': home['z']}
+
+    # ---- legacy mode is untouched ----
+    def test_handshake_switch_off_never_acks(self):
+        self.cache['db125_hs_use_handshake'] = False
+        self.tick()
+        snap = self.command(5, 'pickup')
+        self.assertEqual(snap['ack_id'], 0)
+
+    def test_config_kill_switch_forces_legacy(self):
+        CFG['robot_arm']['plc_handshake_enabled'] = False
+        self.addCleanup(CFG['robot_arm'].__setitem__, 'plc_handshake_enabled', True)
+        self.tick()
+        snap = self.command(5, 'pickup')
+        self.assertEqual(snap['ack_id'], 0)
+
+    # ---- handshake mode ----
+    def test_new_command_acked_moving_and_a_move_is_sent(self):
+        self.first_look()
+        snap = self.command(1, 'pickup')
+        self.assertEqual((snap['ack_id'], snap['move_state']), (1, hs.MOVE_MOVING))
+        self.assertTrue(self.ik.called)
+        self.assertEqual(snap['speed_used'], 100)
+
+    def test_arm_already_there_is_done_without_moving(self):
+        self.first_look()
+        self.put_arm_at_home()
+        snap = self.command(2, 'home')
+        self.assertEqual((snap['ack_id'], snap['move_state']), (2, hs.MOVE_DONE))
+        self.assertFalse(self.ik.called)
+
+    def test_done_is_latched_and_a_held_bit_does_not_restart_it(self):
+        self.first_look()
+        self.put_arm_at_home()
+        self.command(2, 'home')
+        self.ik.reset_mock()
+        for _ in range(3):
+            snap = self.tick()
+        self.assertEqual(snap['move_state'], hs.MOVE_DONE)
+        self.assertFalse(self.ik.called)
+
+    def test_cmd_zero_aborts_and_clears_the_route(self):
+        self.first_look()
+        self.command(1, 'pickup')
+        self.assertIsNotNone(app.plc_auto_backend_state['route'])
+        snap = self.command(0)          # all station bits off, cmd_id 0
+        self.assertEqual(snap, {'ack_id': 0, 'move_state': hs.MOVE_IDLE,
+                                'fail_reason': 0, 'speed_used': 0})
+        self.assertIsNone(app.plc_auto_backend_state['route'])
+
+    def test_manual_override_gives_an_acknowledged_not_enabled_failure(self):
+        self.first_look()
+        app.plc_manual_override_state['until'] = 1e12
+        self.addCleanup(app.plc_manual_override_state.__setitem__, 'until', 0.0)
+        snap = self.command(3, 'pickup')
+        self.assertEqual((snap['ack_id'], snap['move_state'], snap['fail_reason']),
+                         (3, hs.MOVE_FAILED, hs.FAIL_NOT_ENABLED))
+        self.assertFalse(self.ik.called)
+
+    def test_estop_mid_move_fails_with_safety_and_still_cuts_torque(self):
+        self.first_look()
+        self.command(4, 'pallet')
+        self.assertEqual(app.plc_handshake_machine.state, hs.MOVE_MOVING)
+        snap = self.tick(system_safety_ok=False)
+        self.assertEqual((snap['move_state'], snap['fail_reason']), (hs.MOVE_FAILED, hs.FAIL_SAFETY))
+        self.assertTrue(self.torque_off.called)       # the legacy safety behaviour is preserved
+
+    def test_new_command_while_estopped_is_rejected_with_safety(self):
+        self.first_look()
+        self.cache['system_safety_ok'] = False
+        snap = self.command(4, 'pallet')
+        self.assertEqual((snap['move_state'], snap['fail_reason']), (hs.MOVE_FAILED, hs.FAIL_SAFETY))
+        self.assertFalse(self.ik.called)
+
+    def test_ik_failure_fails_with_invalid_target_and_is_not_retried(self):
+        self.first_look()
+        self.ik.return_value = {'type': 'ikFailed'}
+        snap = self.command(5, 'pickup')
+        self.assertEqual((snap['move_state'], snap['fail_reason']),
+                         (hs.MOVE_FAILED, hs.FAIL_INVALID_TARGET))
+        self.ik.reset_mock()
+        for _ in range(3):
+            self.tick()
+        self.assertFalse(self.ik.called)
+
+    def test_bridge_exception_fails_with_bridge_error(self):
+        self.first_look()
+        self.ik.side_effect = RuntimeError('serial down')
+        snap = self.command(6, 'pickup')
+        self.assertEqual((snap['move_state'], snap['fail_reason']),
+                         (hs.MOVE_FAILED, hs.FAIL_BRIDGE_ERROR))
+
+    def test_stall_response_fails_with_stalled(self):
+        self.first_look()
+        self.ik.return_value = {'type': 'stall'}
+        snap = self.command(7, 'pickup')
+        self.assertEqual(snap['fail_reason'], hs.FAIL_STALLED)
+
+    def test_two_station_bits_rejected_as_invalid_target(self):
+        self.first_look()
+        snap = self.command(8, 'pickup', 'pallet')
+        self.assertEqual((snap['move_state'], snap['fail_reason']),
+                         (hs.MOVE_FAILED, hs.FAIL_INVALID_TARGET))
+        self.assertFalse(self.ik.called)
+
+    def test_stale_command_at_startup_is_ignored_and_never_moves(self):
+        snap = self.command(9, 'pickup')      # very first thing the Pi sees
+        self.assertEqual(snap['ack_id'], 0)
+        self.assertFalse(self.ik.called)
+
+    def test_blocker_codes(self):
+        self.cache['system_safety_ok'] = False
+        self.assertEqual(app._hs_blocker(self.cache), hs.FAIL_SAFETY)
+        self.cache['system_safety_ok'] = True
+        app.robot_arm_bridge_state['connected'] = False
+        self.assertEqual(app._hs_blocker(self.cache), hs.FAIL_ARM_OFFLINE)
+        app.robot_arm_bridge_state['connected'] = True
+        app.robot_arm_bridge_state['last_status']['collision'] = {'joint': 2}
+        self.assertEqual(app._hs_blocker(self.cache), hs.FAIL_COLLISION)
+        with mock.patch.dict(app.collision_auto_restart_state, {'locked_out': True}):
+            self.assertEqual(app._hs_blocker(self.cache), hs.FAIL_LOCKED_OUT)
+        app.robot_arm_bridge_state['last_status'].pop('collision')
+        self.assertEqual(app._hs_blocker(self.cache), hs.FAIL_NONE)
+
+    def test_status_provider_follows_the_mode(self):
+        self.first_look()
+        self.command(1, 'pickup')
+        self.assertEqual(app._plc_handshake_status()['ack_id'], 1)
+        self.cache['db125_hs_use_handshake'] = False
+        self.assertEqual(app._plc_handshake_status()['ack_id'], 0)
+
+    def test_response_reason_mapping(self):
+        self.assertEqual(app._hs_reason_for_response('ikFailed'), hs.FAIL_INVALID_TARGET)
+        self.assertEqual(app._hs_reason_for_response('stall'), hs.FAIL_STALLED)
+        self.assertEqual(app._hs_reason_for_response('collisionDetected'), hs.FAIL_COLLISION)
+        self.assertEqual(app._hs_reason_for_response('error'), hs.FAIL_BRIDGE_ERROR)
+
+
+if __name__ == '__main__':
+    unittest.main()

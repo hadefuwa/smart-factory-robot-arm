@@ -150,6 +150,30 @@ class WorkerIntegrationTests(unittest.TestCase):
         self.assertFalse(w._hs_available)
         self.assertGreater(w._hs_next_probe, 0.0)
 
+    def test_hs_fields_are_decoded_from_the_main_49_byte_read(self):
+        w = self.make_worker(FakeClient())
+        w._hs_available = True
+        data = bytearray(32) + bytearray(struct.pack('>8h', 11, 0, 0, 0, 0, 0, 0, 5)) + bytearray(b'\x01')
+        data[22] |= 0x04                                 # pickup station bit in byte 22
+        w._decode_robot_db(data)
+        self.assertEqual(w.get_cache_value('db125_hs_cmd_id'), 11)
+        self.assertTrue(w.get_cache_value('db125_hs_use_handshake'))
+        self.assertTrue(w.get_cache_value('db125_pickup_command'))   # same read, consistent
+
+    def test_a_32_byte_read_leaves_hs_cache_alone(self):
+        w = self.make_worker(FakeClient())
+        w._hs_available = True
+        w._decode_robot_db(bytearray(32))
+        self.assertIsNone(w.get_cache_value('db125_hs_cmd_id'))
+
+    def test_ack_id_comes_from_the_provider(self):
+        client = FakeClient()
+        w = self.make_worker(client)
+        w.handshake_status_provider = lambda: {'ack_id': 7, 'move_state': hs.MOVE_MOVING}
+        w._update_handshake()
+        w._process_write_queue()
+        self.assertEqual(struct.unpack('>6h', client.writes[0][2])[:2], (7, hs.MOVE_MOVING))
+
     def test_provider_error_does_not_stop_the_heartbeat(self):
         client = FakeClient()
         w = self.make_worker(client)
@@ -160,6 +184,96 @@ class WorkerIntegrationTests(unittest.TestCase):
         w._update_handshake()
         w._process_write_queue()
         self.assertEqual(len(client.writes), 1)
+
+
+class MachineTests(unittest.TestCase):
+    def armed(self):
+        """A machine that has already had its first look (cmd_id 0 seen)."""
+        m = hs.HandshakeMachine()
+        self.assertEqual(m.on_cmd(0, 0), 'idle')
+        return m
+
+    def test_new_command_is_accepted_and_acked(self):
+        m = self.armed()
+        self.assertEqual(m.on_cmd(5, 1), 'accepted')
+        self.assertEqual(m.snapshot(), {'ack_id': 5, 'move_state': hs.MOVE_MOVING,
+                                        'fail_reason': 0, 'speed_used': 0})
+
+    def test_done_is_latched_and_not_restarted_while_id_unchanged(self):
+        m = self.armed()
+        m.on_cmd(5, 1)
+        self.assertTrue(m.complete())
+        for _ in range(3):
+            self.assertEqual(m.on_cmd(5, 1), 'latched')
+        self.assertEqual(m.state, hs.MOVE_DONE)
+        self.assertEqual(m.ack_id, 5)
+
+    def test_failed_is_latched_no_retry(self):
+        m = self.armed()
+        m.on_cmd(7, 1)
+        self.assertTrue(m.fail(hs.FAIL_TIMEOUT))
+        self.assertEqual(m.on_cmd(7, 1), 'latched')
+        self.assertEqual((m.state, m.reason), (hs.MOVE_FAILED, hs.FAIL_TIMEOUT))
+
+    def test_cmd_zero_aborts_and_clears_everything(self):
+        m = self.armed()
+        m.on_cmd(5, 1)
+        self.assertEqual(m.on_cmd(0, 0), 'idle')
+        self.assertEqual(m.snapshot(), {'ack_id': 0, 'move_state': hs.MOVE_IDLE,
+                                        'fail_reason': 0, 'speed_used': 0})
+
+    def test_new_id_mid_move_supersedes(self):
+        m = self.armed()
+        m.on_cmd(5, 1)
+        self.assertEqual(m.on_cmd(6, 1), 'accepted')
+        self.assertEqual((m.ack_id, m.state), (6, hs.MOVE_MOVING))
+
+    def test_zero_or_several_station_bits_fail_invalid_target(self):
+        for bits in (0, 2, 4):
+            m = self.armed()
+            self.assertEqual(m.on_cmd(5, bits), 'rejected')
+            self.assertEqual((m.ack_id, m.state, m.reason),
+                             (5, hs.MOVE_FAILED, hs.FAIL_INVALID_TARGET))
+
+    def test_blocker_fails_new_command_with_its_reason(self):
+        m = self.armed()
+        self.assertEqual(m.on_cmd(5, 1, blocker=hs.FAIL_SAFETY), 'rejected')
+        self.assertEqual((m.ack_id, m.reason), (5, hs.FAIL_SAFETY))
+
+    def test_stale_command_at_boot_is_ignored_until_it_changes_or_clears(self):
+        m = hs.HandshakeMachine()                 # fresh: first look sees cmd_id 9 already held
+        self.assertEqual(m.on_cmd(9, 1), 'ignored')
+        self.assertEqual(m.ack_id, 0)             # never acked
+        self.assertEqual(m.on_cmd(9, 1), 'ignored')
+        self.assertEqual(m.on_cmd(10, 1), 'accepted')   # a genuinely new command is honoured
+
+    def test_stale_command_then_cleared_then_same_number_is_new(self):
+        m = hs.HandshakeMachine()
+        m.on_cmd(9, 1)
+        m.on_cmd(0, 0)
+        self.assertEqual(m.on_cmd(9, 1), 'accepted')
+
+    def test_disarm_distrusts_next_command(self):
+        m = self.armed()
+        m.on_cmd(5, 1)
+        m.disarm()
+        self.assertEqual(m.snapshot()['ack_id'], 0)
+        self.assertEqual(m.on_cmd(5, 1), 'ignored')
+
+    def test_complete_and_fail_do_nothing_unless_moving(self):
+        m = self.armed()
+        self.assertFalse(m.complete())
+        self.assertFalse(m.fail(hs.FAIL_TIMEOUT))
+        m.on_cmd(5, 1)
+        m.complete()
+        self.assertFalse(m.fail(hs.FAIL_TIMEOUT))     # already DONE: stays DONE
+        self.assertEqual(m.state, hs.MOVE_DONE)
+
+    def test_fail_with_zero_reason_still_reports_a_reason(self):
+        m = self.armed()
+        m.on_cmd(5, 1)
+        m.fail(0)
+        self.assertEqual(m.reason, hs.FAIL_BRIDGE_ERROR)
 
 
 if __name__ == '__main__':
