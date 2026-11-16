@@ -467,3 +467,26 @@ completion once started.
   (FB9); only the first cell was run. Check the directions against the pallet in the arm's frame.
 - `FB11` sets `At_Pickup/Pallet/Quarantine` and `Move_Complete` from DONE but not `At_Home`.
 - The old Home XYZ move in `FB8` NW5 can be deleted.
+
+### What actually drives the Home bit (read from the PLC, 2026-11-16 evening)
+Decoded from the live `SF2_V0.7.100` (FB8) and the earlier `V0.7.003` export (FB3, FB19):
+- **FB8 NW9 "Command Clean Up" is not a timer.** It is mutual exclusion: whichever station bit is set
+  resets the other three (Home -> Pickup, Quarantine, Pallet; Pickup -> Pallet, Quarantine, Home; and so on).
+  It never clears a bit that is alone.
+- **FB8 NW5 "Home Command" does not set `Home_Position`.** It only loads constants into
+  `Commands.Position` when (Home_Position OR IN2 OR HMI Reset OR HMI Stop) AND Safety_OK AND no other
+  station bit is set. The constants are now (207, 4, 237), not the (40, 260, 350) the docs say.
+- **FB3 NW1 "Home Robot" owns the Home pulse.** It SETs `Home_Position` while `Startup_Completed` is
+  FALSE and `Safety_OK`, and RESETs it on the rising edge of `Startup_Completed`. FB3 NW3 sets
+  `Startup_Completed` once the *gantry* is home (`Gantry.Home` and position = Position1, plus a 3 s TON),
+  and clears it again on the falling edge of the HMI Reset button, which restarts the whole startup
+  procedure. So pressing Reset gives the arm a Home command that lasts only as long as the gantry homing
+  (about 1 s on 2026-11-16), and `Startup_Completed` does not wait for the arm at all.
+- FB19 also sets Home (State 10 NW11 and State 12 NW13, "send the robot home") and resets it at the start
+  of State 9 (NW10).
+
+**Fix options:** (PLC) FB3 NW1: reset `Home_Position` on `Robot_DB.IO.Status.Move_Complete` (with a
+timeout and a Robot_Enable / handshake-alive fallback) instead of on `Startup_Completed`, and make FB3 NW3
+wait for it so the sequence cannot start before the arm is home; or (Pi) once a Home has started, let it
+finish even if the bit drops. The PLC option fixes the cause; the Pi option is a stop-gap that removes the
+PLC's ability to cancel a Home.
