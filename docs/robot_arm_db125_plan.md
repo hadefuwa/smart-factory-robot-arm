@@ -584,3 +584,20 @@ remembered `active_station`, and failures after a tap raise Fault 13 / 21. Compi
 warnings (block and whole device). Details and backups: `Software/PLC Programming/FB11 - Robot_Handshake.md`.
 Verified: it compiles, and an export shows the new static `active_station`. **Not verified:** behaviour on the
 PLC (needs a download), and FB19 with the flags now lasting about 2 s after DONE.
+
+### FB19 checked against the new FB11 flags, 2026-11-25 (read-only; exported FB19 and decoded the ladder)
+- FB19 reads only `At_Pickup_Position`, `At_Pallet_Position`, `At_Quarantine_Position` and `Plunger_Active` from
+  `Robot_DB.IO.Status`. It never reads `Busy`, `Move_Complete` or `At_Home`.
+- Normal flow (State 9 pickup, then pallet, State 10 release then Home): every time FB19 drops one station bit it
+  raises another in the same scan, so FB11 issues a new `cmd_id`, `pi_answering` goes FALSE (new id not yet
+  acknowledged) and the old `At_*` flag drops in that scan. The 2 s tail never shows. No change needed in FB19.
+- **State 11 (quarantine, NW12) chatters, and did before this work:** while State = 11 it SETs
+  `Quarantine_Position` every scan and RESETs it (and `End_Effector`) whenever `At_Quarantine_Position` is TRUE.
+  So the bit is set again each time the flag falls, and FB11 issues a new `cmd_id` each time. Old FB11: every
+  couple of scans. New FB11 plus the Pi's run-to-completion: about every 2 to 3 s (the Pi's DONE hold), and the arm is
+  already there so it reports DONE at once. Harmless to the arm but noisy in the Pi's event log.
+  Suggested fix (not made, needs approval): send the quarantine command once per visit to State 11, using a memory
+  bit set on the first pass and cleared when leaving State 11. Verified by decoding the ladder; execution order
+  within the network is inferred from the layout; not seen running.
+- State 0 (reset) clears the station bits with no new command. With run-to-completion that no longer stops a move
+  in flight; an E-stop still does (Pi safety blocker).
