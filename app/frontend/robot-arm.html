@@ -467,9 +467,6 @@
           <button class="ra-tab" data-tab="status">
             <i class="material-icons" style="font-size:16px">monitor_heart</i> Live Status
           </button>
-          <button class="ra-tab" data-tab="dimensions">
-            <i class="material-icons" style="font-size:16px">straighten</i> Joint Dimensions
-          </button>
           <button class="ra-tab" data-tab="positions">
             <i class="material-icons" style="font-size:16px">place</i> Positions
           </button>
@@ -761,44 +758,6 @@
 
         </div>
 
-        <!-- TAB 4 - Joint Dimensions -->
-        <div class="ra-panel" id="tab-dimensions">
-          <div class="ra-section">
-            <div class="dimension-toolbar">
-              <p class="dimension-note">
-                Configure the physical geometry used by forward and inverse kinematics. Origins are measured from the previous joint frame in millimetres; RPY and limits are in degrees.
-              </p>
-              <div style="display:flex;gap:0.5rem;flex-wrap:wrap">
-                <button class="ra-btn ra-btn-ghost ra-btn-sm" id="dimsReloadBtn">
-                  <i class="material-icons" style="font-size:14px">refresh</i> Reload
-                </button>
-                <button class="ra-btn ra-btn-ghost ra-btn-sm" id="dimsDefaultsBtn">
-                  <i class="material-icons" style="font-size:14px">restart_alt</i> Defaults
-                </button>
-                <button class="ra-btn ra-btn-primary ra-btn-sm" id="dimsSaveBtn">
-                  <i class="material-icons" style="font-size:14px">save</i> Save Dimensions
-                </button>
-              </div>
-            </div>
-            <div class="dimension-grid" id="jointDimensionsGrid"></div>
-            <div class="dimension-card dimension-tcp">
-              <h4><span><i class="material-icons" style="font-size:16px;vertical-align:-3px">build</i> Tool Centre Point</span><span class="dimension-joint-name">TCP offset and tool axis</span></h4>
-              <div class="dimension-subtitle">TCP offset (mm)</div>
-              <div class="dimension-fields">
-                <div class="dimension-field"><label>X</label><input type="number" step="0.1" id="dimTcpOffsetX"></div>
-                <div class="dimension-field"><label>Y</label><input type="number" step="0.1" id="dimTcpOffsetY"></div>
-                <div class="dimension-field"><label>Z</label><input type="number" step="0.1" id="dimTcpOffsetZ"></div>
-              </div>
-              <div class="dimension-subtitle">Tool axis (local)</div>
-              <div class="dimension-fields">
-                <div class="dimension-field"><label>X</label><input type="number" step="0.01" id="dimTcpAxisX"></div>
-                <div class="dimension-field"><label>Y</label><input type="number" step="0.01" id="dimTcpAxisY"></div>
-                <div class="dimension-field"><label>Z</label><input type="number" step="0.01" id="dimTcpAxisZ"></div>
-              </div>
-            </div>
-            <div id="dimsConfigMsg" style="font-size:0.83rem;min-height:1.2em;margin-top:0.75rem;color:var(--status-success)"></div>
-          </div>
-        </div>
 
         <!-- TAB 5 — Positions                                       -->
         <!-- ═══════════════════════════════════════════════════════ -->
