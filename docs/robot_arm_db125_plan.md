@@ -673,3 +673,6 @@ New `Robot_Positions` (DB10), `Robot_Route` (FB12, SCL), FB8 routing networks R1
 (`Use_PLC_Routing` FALSE). Via-Home is a separate switch (default off); one `Clearance_Z` (40 mm) for now. Details: `Software/PLC Programming/FB8 - Robot_FC.md`.
 The first DB attempt via `create_block` silently dropped members that had start values or structs; the DB was rebuilt from XML and re-exported to confirm every start value.
 Next: owner downloads, sets the switch, supervised station-by-station test; FB9 / FB19 pallet-cell step; HMI.
+
+### Via Home is now the real Home, 2026-11-25 (compiled, not run)
+The route option "via Home" runs the Pi's joint-zero Home as a step (lift, Home, across, down) instead of an XYZ waypoint at (162, 2). `Via_X` / `Via_Y` removed from `Robot_Positions`; `Robot_Route` has a Home step; FB8 gains network R8 (37 networks). See `Software/PLC Programming/FB8 - Robot_FC.md`.
