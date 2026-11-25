@@ -1260,6 +1260,19 @@ def _hs_is_xyz(cache: Dict[str, Any]) -> bool:
     return bool(cache.get('db125_execute_move')) and _hs_station_count(cache) == 0
 
 
+HS_TOOL_ROTATION_LIMIT_DEG = 170.0
+
+
+def _hs_xyz_rotation(cache: Dict[str, Any]) -> Optional[float]:
+    """Toolhead (J6) angle for a plain XYZ move: the PLC's `Handshake.tool_rotation` (DB125 byte 50, degrees),
+    limited to +/-170. J6 turns toward it along the path. None if the PLC value is missing."""
+    try:
+        v = float(cache.get('db125_hs_tool_rotation'))
+    except (TypeError, ValueError):
+        return None
+    return max(-HS_TOOL_ROTATION_LIMIT_DEG, min(HS_TOOL_ROTATION_LIMIT_DEG, v))
+
+
 def _hs_command_count(cache: Dict[str, Any]) -> int:
     """How many commands the PLC is asking for (must be exactly 1). An XYZ move to (0, 0, 0) is
     counted as 0, so it fails as INVALID_TARGET instead of sending the arm to the origin."""
@@ -1520,7 +1533,7 @@ def _hold_arm_in_place() -> int:
     return held
 
 
-_HS_LATCH_KEYS = ('db125_execute_move', 'db125_home_command', 'db125_pickup_command', 'db125_pallet_command',
+_HS_LATCH_KEYS = ('db125_hs_tool_rotation', 'db125_execute_move', 'db125_home_command', 'db125_pickup_command', 'db125_pallet_command',
                   'db125_quarantine_command', 'db125_target_x', 'db125_target_y', 'db125_target_z',
                   'db125_speed', 'pallet_home_x', 'pallet_home_y', 'pallet_home_z')
 
@@ -1867,7 +1880,8 @@ def plc_auto_backend_tick():
                 old_timeout = 3
                 ws.settimeout(15)
                 try:
-                    response = _ik_and_move_to_xyz(float(x), float(y), float(z), float(speed))
+                    response = _ik_and_move_to_xyz(float(x), float(y), float(z), float(speed),
+                                                   end_j6=_hs_xyz_rotation(cache) if (hs_active and cache.get('hs_xyz_move')) else None)
                     resp_type = response.get('type', '?')
                     plc_auto_backend_state['last_sent_target_key'] = target_key
                     succeeded = resp_type in ('success', 'moving', 'ikResult', 'linearPathStarted')

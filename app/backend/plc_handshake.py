@@ -12,6 +12,7 @@ Layout (all Int are big-endian S7 INT; offsets confirmed in TIA, 2026-11-16):
     44  if_version     Pi  -> PLC  interface version (IF_VERSION)
     46  plc_heartbeat  PLC -> Pi   +1 each PLC scan
     48.0 use_handshake PLC         TRUE = PLC takes arrival from the Pi
+    50  tool_rotation  PLC         Toolhead (J6) rotation in degrees for plain XYZ moves
 
 The Pi owns bytes 34..45 and writes them in ONE write so the PLC can never see
 a new ack_id with an old state. The Pi never writes bytes 32-33 or 46..48 (PLC
@@ -31,7 +32,7 @@ from typing import Callable, Dict, Optional
 IF_VERSION = 1
 
 HS_OFFSET = 32                 # first byte of the HS block
-HS_READ_LEN = 17               # bytes 32..48 (cmd_id .. use_handshake)
+HS_READ_LEN = 20               # bytes 32..51 (cmd_id .. use_handshake, then tool_rotation at 50)
 STATUS_OFFSET = 34             # first Pi-owned byte (ack_id)
 STATUS_LEN = 12                # bytes 34..45 (ack_id .. if_version)
 
@@ -72,6 +73,7 @@ def parse_block(data: bytes) -> Dict[str, object]:
     """Decode bytes 32..48 read from the PLC into a dict."""
     if len(data) < HS_READ_LEN:
         raise ValueError(f'HS block needs {HS_READ_LEN} bytes, got {len(data)}')
+    tool_rotation = struct.unpack('>h', bytes(data[18:20]))[0]
     cmd_id, ack_id, move_state, fail_reason, speed_used, heartbeat, if_version, plc_heartbeat = \
         struct.unpack('>8h', bytes(data[:16]))
     return {
@@ -84,6 +86,7 @@ def parse_block(data: bytes) -> Dict[str, object]:
         'if_version': if_version,
         'plc_heartbeat': plc_heartbeat,
         'use_handshake': bool(data[16] & 0x01),
+        'tool_rotation': tool_rotation,
     }
 
 

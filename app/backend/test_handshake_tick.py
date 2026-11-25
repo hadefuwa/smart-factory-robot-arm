@@ -219,6 +219,30 @@ class TickTests(unittest.TestCase):
         self.assertEqual(app.plc_auto_backend_state['route']['waypoints'], [(150.0, 40.0, 200.0)])
         self.assertEqual(tuple(self.ik.call_args[0][:3]), (150.0, 40.0, 200.0))
 
+    def test_xyz_move_turns_the_toolhead_to_the_plc_rotation(self):
+        self.first_look()
+        self.cache['db125_hs_tool_rotation'] = 55
+        self.xyz_command(1)
+        self.assertEqual(self.ik.call_args.kwargs.get('end_j6'), 55.0)
+
+    def test_xyz_move_rotation_is_limited_and_missing_means_no_rotation(self):
+        self.first_look()
+        self.cache['db125_hs_tool_rotation'] = 400
+        self.xyz_command(1)
+        self.assertEqual(self.ik.call_args.kwargs.get('end_j6'), app.HS_TOOL_ROTATION_LIMIT_DEG)
+        app.plc_handshake_machine.disarm()
+        app.plc_auto_backend_state['route'] = None
+        self.cache.pop('db125_hs_tool_rotation')
+        self.first_look()
+        self.xyz_command(3, 160, 40, 200)
+        self.assertIsNone(self.ik.call_args.kwargs.get('end_j6'))
+
+    def test_a_station_move_does_not_pass_a_rotation(self):
+        self.first_look()
+        self.cache['db125_hs_tool_rotation'] = 55
+        self.command(1, 'pickup')
+        self.assertIsNone(self.ik.call_args.kwargs.get('end_j6'))
+
     def test_xyz_command_to_the_origin_is_rejected_as_invalid_target(self):
         self.first_look()
         snap = self.xyz_command(1, 0, 0, 0)

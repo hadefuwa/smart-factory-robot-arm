@@ -37,8 +37,9 @@ class PackTests(unittest.TestCase):
 
 class ParseTests(unittest.TestCase):
     def test_round_trip_of_read_block(self):
-        raw = struct.pack('>8h', 5, 5, 2, 0, 100, 42, 1, 16994) + b'\x01'
+        raw = struct.pack('>8h', 5, 5, 2, 0, 100, 42, 1, 16994) + b'\x01' + b'\x00' + struct.pack('>h', -55)
         got = hs.parse_block(raw)
+        self.assertEqual(got['tool_rotation'], -55)
         self.assertEqual(got['cmd_id'], 5)
         self.assertEqual(got['move_state'], hs.MOVE_DONE)
         self.assertEqual(got['plc_heartbeat'], 16994)
@@ -98,7 +99,7 @@ class FakeClient:
     """Records db_write calls; db_read serves a canned HS block or raises."""
 
     def __init__(self, hs_bytes=None, fail_read=False):
-        self.hs_bytes = hs_bytes if hs_bytes is not None else bytearray(17)
+        self.hs_bytes = hs_bytes if hs_bytes is not None else bytearray(20)
         self.fail_read = fail_read
         self.writes = []
 
@@ -120,7 +121,7 @@ class WorkerIntegrationTests(unittest.TestCase):
         return w
 
     def test_publishes_heartbeat_and_version_to_db125_byte_34_only(self):
-        client = FakeClient(hs_bytes=struct.pack('>8h', 3, 0, 0, 0, 0, 0, 0, 555) + b'\x00')
+        client = FakeClient(hs_bytes=struct.pack('>8h', 3, 0, 0, 0, 0, 0, 0, 555) + b'\x00\x00\x00\x00')
         w = self.make_worker(client)
         w._update_handshake()
         w._process_write_queue()
@@ -133,7 +134,7 @@ class WorkerIntegrationTests(unittest.TestCase):
         self.assertEqual(w.get_cache_value('db125_hs_plc_heartbeat'), 555)
 
     def test_never_acks_in_phase_1_even_if_plc_has_a_command(self):
-        client = FakeClient(hs_bytes=struct.pack('>8h', 9, 0, 0, 0, 0, 0, 0, 0) + b'\x01')
+        client = FakeClient(hs_bytes=struct.pack('>8h', 9, 0, 0, 0, 0, 0, 0, 0) + b'\x01\x00\x00\x00')
         w = self.make_worker(client)
         w.handshake_status_provider = lambda: {'move_state': hs.MOVE_FAILED, 'fail_reason': 1, 'speed_used': 50}
         w._update_handshake()
@@ -153,7 +154,7 @@ class WorkerIntegrationTests(unittest.TestCase):
     def test_hs_fields_are_decoded_from_the_main_49_byte_read(self):
         w = self.make_worker(FakeClient())
         w._hs_available = True
-        data = bytearray(32) + bytearray(struct.pack('>8h', 11, 0, 0, 0, 0, 0, 0, 5)) + bytearray(b'\x01')
+        data = bytearray(32) + bytearray(struct.pack('>8h', 11, 0, 0, 0, 0, 0, 0, 5)) + bytearray(b'\x01\x00\x00\x00')
         data[22] |= 0x04                                 # pickup station bit in byte 22
         w._decode_robot_db(data)
         self.assertEqual(w.get_cache_value('db125_hs_cmd_id'), 11)
