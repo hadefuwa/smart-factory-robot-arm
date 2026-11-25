@@ -636,3 +636,19 @@ a supervised FB19 test with the arm clear.
 - Fix 1: a bridge answer "already running" is retried after 0.2 s (same leg), not failed, up to 10 s (`BRIDGE_BUSY_GIVE_UP_S`), then it fails as before.
 - Fix 2: in handshake mode `Invalid_Target` is raised only for `ikFailed`. Other bridge errors fail the move with reason 9 (FB11 Fault 21). Legacy mode unchanged.
   The stale-target TIMEOUT path still sets `Invalid_Target` (not changed).
+
+## 16. PLC refactor: FB8 owns the robot commands (2026-11-25, PLC offline, compiled, NOT saved or downloaded)
+
+**Corrected diagnosis of "arm doesn't go Home after the pallet".** Not FB8 "Command Clean Up" order, as first thought. FB8 NW1 (an SCL
+network the owner had added) cleared `Home_Position` whenever `Move_Complete` was TRUE, and `Move_Complete` was still TRUE from the Pallet job
+(held while the Pallet command was held), so Home was cleared the instant FB19 set it. Pallet stayed set and `cmd_id` stayed 7.
+
+**Design (owner's idea): the sequence only asks, FB8 owns the command lifecycle.** New data block `Robot_Request` (DB9) with
+`Seq_*` (FB19), `HMI_*` (buttons), `Startup_Home` (FB3) and `Go_*` (FB8's combined output). FB8 (rewritten in LAD, 38 networks) raises one command bit by
+priority Home > Pickup > Pallet > Quarantine, clears it on arrival or failure, and holds the `At_*` flags until the next move.
+FB11 stops writing `At_*` and `active_station`. FB3 NW1 now asks via `Startup_Home`. Details: `Software/PLC Programming/FB8 - Robot_FC.md`.
+FB19 and the HMI buttons are the owner's to change (they still write the command bits directly until then).
+
+**Pi side:** unchanged. A command raised and cleared by FB8 looks the same to the Pi (cmd_id, run to completion).
+
+**Not verified:** nothing has run on a PLC. Compiles with 0 errors. Needs: FB19 changes, HMI button repointing, a PLC download and a supervised full cycle.
