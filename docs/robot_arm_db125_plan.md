@@ -703,3 +703,6 @@ The Pi log (build 4e9dbc2) for a rejected step: `execute_move False`, no station
 
 ### Pi guard against one odd read, 2026-11-25 (deployed; 138 tests)
 A new `cmd_id` with no command visible at all (no station bit, no Execute_Move) is no longer rejected on the first read: the Pi waits `robot_arm.handshake_reject_grace_s` (default 0.6 s) and rejects only if it stays empty. An odd read does not cancel a move already running. Logged as `empty_read` (info). Zero-target and XYZ-only refusals still reject at once (a command is visible).
+
+### Pallet cells now reach the robot, 2026-11-25 (compiled, NOT downloaded, NOT run)
+Cause of "the robot only goes to pallet home": nothing fed `Robot_Positions.Pallet_Cell`; FB9 wrote the cell into DB125's Position after the Pallet move had finished (and the Pi ignores it). FB9 rewritten to fill `Pallet_Cell` / `Pallet_Cell_Valid` as soon as the cube's type is known (State 8 sets it), from `Robot_Positions.Pallet_Home` (1, -165, 60). Row/column directions (+Y rows, +X columns, 20 mm) not yet checked on the real pallet.
