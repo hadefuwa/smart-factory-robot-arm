@@ -1592,9 +1592,17 @@ def _hs_update(cache: Dict[str, Any]) -> None:
         _reset_auto_move_state()
         xyz_only_refusal = _hs_xyz_only(cache) and any(
             cache.get(k) for k in ('db125_pickup_command', 'db125_pallet_command', 'db125_quarantine_command'))
+        seen = {
+            'execute_move': bool(cache.get('db125_execute_move')),
+            'home': bool(cache.get('db125_home_command')), 'pickup': bool(cache.get('db125_pickup_command')),
+            'pallet': bool(cache.get('db125_pallet_command')), 'quarantine': bool(cache.get('db125_quarantine_command')),
+            'target': [cache.get('db125_target_x'), cache.get('db125_target_y'), cache.get('db125_target_z')],
+            'command_count': _hs_command_count(cache), 'blocker': blocker,
+        }
         log_event('handshake', 'rejected', f'cmd_id {cmd_id} failed at once, reason {m.reason}'
-                  + (' (PLC routing: the Pi only executes XYZ, station commands are refused)' if xyz_only_refusal else ''),
-                  severity=SEVERITY_WARN, cmd_id=cmd_id, fail_reason=m.reason)
+                  + (' (PLC routing: the Pi only executes XYZ, station commands are refused)' if xyz_only_refusal else '')
+                  + f' [what the Pi saw: {seen}]',
+                  severity=SEVERITY_WARN, cmd_id=cmd_id, fail_reason=m.reason, seen=seen)
     elif result == 'active' and blocker:
         _hs_fail(blocker, 'blocked while moving')
 
