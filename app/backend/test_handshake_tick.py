@@ -64,12 +64,14 @@ class TickTests(unittest.TestCase):
         self.ik.side_effect = lambda *a, **k: (self.events.append('move'), {'type': 'moving'})[1]
         self.abort = mock.MagicMock(side_effect=lambda reason: (
             self.events.append('abort'), app.plc_auto_backend_state.__setitem__('abort_path', False)))
+        self.qit = mock.MagicMock()                        # queue_invalid_target
+        app.plc_auto_backend_state['bridge_busy_since'] = 0.0
         patches = [
             mock.patch.object(app, '_abort_arm_path', self.abort),
             mock.patch.object(app, 'get_plc_cache', side_effect=lambda: self.cache),
             mock.patch.object(app, 'load_config', side_effect=lambda: CFG),
             mock.patch.object(app, 'log_event'),
-            mock.patch.object(app, 'queue_invalid_target'),
+            mock.patch.object(app, 'queue_invalid_target', self.qit),
             mock.patch.object(app, '_ik_and_move_to_xyz', self.ik),
             mock.patch.object(app, '_send_safety_torque_off', self.torque_off),
             mock.patch.object(app, '_target_position_reached', return_value=False),
@@ -202,6 +204,58 @@ class TickTests(unittest.TestCase):
         self.ik.return_value = {'type': 'stall'}
         snap = self.command(7, 'pickup')
         self.assertEqual(snap['fail_reason'], hs.FAIL_STALLED)
+
+    # ---- bridge busy / invalid target (2026-11-25, Fault 13 raised by a busy bridge) ----
+    BUSY = {'type': 'error', 'message': 'A linear path is already running. Abort it first.'}
+
+    def test_a_busy_bridge_is_retried_not_failed_and_not_an_invalid_target(self):
+        self.first_look()
+        self.ik.side_effect = None
+        self.ik.return_value = dict(self.BUSY)
+        snap = self.command(6, 'pickup')
+        self.assertEqual((snap['ack_id'], snap['move_state']), (6, hs.MOVE_MOVING))
+        self.assertFalse(any(c.args and c.args[0] for c in self.qit.call_args_list))   # never TRUE
+        self.assertEqual(app.plc_auto_backend_state['consecutive_errors'], 0)
+        # a moment later the bridge is free: the same leg is sent again and the move goes on
+        self.ik.return_value = {'type': 'linearPathStarted'}
+        app.plc_auto_backend_state['error_backoff_until'] = 0.0
+        calls = self.ik.call_count
+        snap = self.tick()
+        self.assertEqual(snap['move_state'], hs.MOVE_MOVING)
+        self.assertEqual(self.ik.call_count, calls + 1)
+
+    def test_a_bridge_that_stays_busy_eventually_fails(self):
+        self.first_look()
+        self.ik.side_effect = None
+        self.ik.return_value = dict(self.BUSY)
+        self.command(6, 'pickup')
+        app.plc_auto_backend_state['bridge_busy_since'] -= app.BRIDGE_BUSY_GIVE_UP_S + 1
+        app.plc_auto_backend_state['error_backoff_until'] = 0.0
+        snap = self.tick()
+        self.assertEqual((snap['move_state'], snap['fail_reason']), (hs.MOVE_FAILED, hs.FAIL_BRIDGE_ERROR))
+
+    def test_other_bridge_errors_fail_but_do_not_raise_invalid_target_in_handshake_mode(self):
+        self.first_look()
+        self.ik.side_effect = None
+        self.ik.return_value = {'type': 'error', 'message': 'serial port closed'}
+        snap = self.command(6, 'pickup')
+        self.assertEqual((snap['move_state'], snap['fail_reason']), (hs.MOVE_FAILED, hs.FAIL_BRIDGE_ERROR))
+        self.assertFalse(any(c.args and c.args[0] for c in self.qit.call_args_list))
+
+    def test_a_real_ik_failure_still_raises_invalid_target(self):
+        self.first_look()
+        self.ik.side_effect = None
+        self.ik.return_value = {'type': 'ikFailed'}
+        self.command(6, 'pickup')
+        self.qit.assert_any_call(True)
+
+    def test_legacy_mode_keeps_raising_invalid_target_for_a_bridge_error(self):
+        self.cache['db125_hs_use_handshake'] = False
+        self.cache['db125_pickup_command'] = True
+        self.ik.side_effect = None
+        self.ik.return_value = {'type': 'error', 'message': 'serial port closed'}
+        app.plc_auto_backend_tick()
+        self.qit.assert_any_call(True)
 
     def test_two_station_bits_rejected_as_invalid_target(self):
         self.first_look()

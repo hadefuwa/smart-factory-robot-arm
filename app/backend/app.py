@@ -399,6 +399,8 @@ import plc_handshake as _plc_hs
 plc_handshake_machine = _plc_hs.HandshakeMachine()
 PLC_AUTO_TARGET_TOLERANCE_MM = 5
 PLC_AUTO_RESEND_INTERVAL_S = 2.0
+BRIDGE_BUSY_RETRY_S = 0.2                 # bridge says "a linear path is already running": retry this soon
+BRIDGE_BUSY_GIVE_UP_S = 10.0              # ...and treat it as a real error after this long
 PLC_AUTO_ERROR_BACKOFF_BASE_S = 2.0      # First-failure backoff
 PLC_AUTO_ERROR_BACKOFF_MAX_S = 30.0      # Cap so we still recover when the arm comes back
 # How long we wait for an in-progress move to reach its target before declaring it stale.
@@ -1842,6 +1844,24 @@ def plc_auto_backend_tick():
                     resp_type = response.get('type', '?')
                     plc_auto_backend_state['last_sent_target_key'] = target_key
                     succeeded = resp_type in ('success', 'moving', 'ikResult', 'linearPathStarted')
+                    # The bridge is still running the previous leg (a short hop waypoint counts as
+                    # "reached" within the arrival tolerance before the path has finished, seen
+                    # 2026-11-25 13:28:32). That is not a failure and not an invalid target: wait a
+                    # moment and send the same leg again. Give up after BRIDGE_BUSY_GIVE_UP_S.
+                    bridge_busy = (resp_type == 'error'
+                                   and 'already running' in str(response.get('message', '')).lower())
+                    if bridge_busy:
+                        now_b = time.time()
+                        since = float(plc_auto_backend_state.get('bridge_busy_since') or 0.0) or now_b
+                        plc_auto_backend_state['bridge_busy_since'] = since
+                        if now_b - since <= BRIDGE_BUSY_GIVE_UP_S:
+                            plc_auto_backend_state['active_target_key'] = None
+                            plc_auto_backend_state['active_target_set_at'] = 0.0
+                            plc_auto_backend_state['last_sent_target_key'] = None
+                            plc_auto_backend_state['error_backoff_until'] = now_b + BRIDGE_BUSY_RETRY_S
+                            return
+                    else:
+                        plc_auto_backend_state['bridge_busy_since'] = 0.0
                     # Weak-joint prototype: a `stall` response near the target
                     # should be treated as successful arrival, not a failure.
                     # Otherwise the PLC backs off and retries the same target
@@ -1866,7 +1886,10 @@ def plc_auto_backend_tick():
                         _trigger_auto_move_backoff(f'response type={resp_type}')
                         if hs_active:
                             _hs_fail(_hs_reason_for_response(resp_type), f'bridge response {resp_type}')
-                    ik_failed = response.get('type') in ('ikFailed', 'error')
+                    # Invalid Target (FB2 Fault 13) means the target cannot be reached. In handshake mode
+                    # a plain bridge error is reported as a failed move (reason 9, FB11 Fault 21) instead.
+                    ik_failed = (response.get('type') == 'ikFailed') if hs_active \
+                        else (response.get('type') in ('ikFailed', 'error'))
                     try:
                         queue_invalid_target(ik_failed)
                     except Exception:

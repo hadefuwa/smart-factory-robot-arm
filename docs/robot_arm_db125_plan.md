@@ -627,3 +627,12 @@ auto-restart 3 s later. Also at 13:23:55 four Home commands (63 to 66) within 2 
 **Proposed fix (PLC, not made):** in FB19 State 9 (NW10), on the rung that resets `Pickup_Position` and sets `Pallet_Position`, also
 reset `Begin_Robot_Arm`. One extra coil. It stops the level SET from re-asserting Pickup after the hand-over. Needs a PLC download and
 a supervised FB19 test with the arm clear.
+
+### Fault 13 / bridge-busy fix, 2026-11-25 (Pi; offline-tested, 120 tests; see deploy note in the session)
+- Cause of the Invalid Target fault seen after the loop: at 13:28:32 the Pi sent the next route leg 0.15 s after starting the previous one
+  (the 18 mm hop counted as "reached" within the 20 mm tolerance); the bridge answered "A linear path is already running" (type `error`),
+  and `app.py` treated any `error` like an IK failure, setting DB125 `Invalid_Target` (FB2 Fault 13). The owner's fault time was 1:27:18 on the PLC clock;
+  the Pi log has no event at 13:27:18, so the match to 13:28:32 (a 74 s clock difference) is likely but not confirmed. I could not read the PLC clock to compare.
+- Fix 1: a bridge answer "already running" is retried after 0.2 s (same leg), not failed, up to 10 s (`BRIDGE_BUSY_GIVE_UP_S`), then it fails as before.
+- Fix 2: in handshake mode `Invalid_Target` is raised only for `ikFailed`. Other bridge errors fail the move with reason 9 (FB11 Fault 21). Legacy mode unchanged.
+  The stale-target TIMEOUT path still sets `Invalid_Target` (not changed).
