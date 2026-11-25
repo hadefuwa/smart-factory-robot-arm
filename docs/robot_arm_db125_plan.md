@@ -682,3 +682,6 @@ The PLC sets one standard variable, `Handshake.tool_rotation` (DB125 byte 50, In
 
 ### Toolhead rotation, PLC side (2026-11-25, compiled, NOT saved or downloaded, NOT run)
 `Robot_Positions.Tool_Rotation` + `Robot_Housekeeping` writing DB125 bytes 50-51 (`Handshake.reserved[0..1]`). Compiles with 0 errors. Default 0, so with routing on J6 turns to 0 on each XYZ move until the value is changed.
+
+### Taught toolhead angles copied to the PLC, 2026-11-25 (compiled, not downloaded, not run)
+J6 from the Pi's taught points (pickup 55.0, pallet 87.0, inspection -0.8) are in `Robot_Positions` as `Pickup_Rotation` 55, `Pallet_Rotation` 87, `Quarantine_Rotation` -1; sent to the Pi per station during a PLC route.
