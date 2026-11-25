@@ -691,3 +691,9 @@ Owner: when PLC auto is on, the Pi must do nothing but execute XYZ commands. New
 
 ### XYZ-only flag, PLC side (2026-11-25, compiled, NOT saved or downloaded, NOT run)
 `Robot_Housekeeping` writes `Handshake.reserved[2]` = 1 while `Use_PLC_Routing` AND `use_handshake`; the deployed Pi (e5f9ee4) then refuses station commands. The earlier write failures were TIA being busy; the retry went through.
+
+### Start value of Use_PLC_Routing is now TRUE, 2026-11-25
+Owner: routing should be on from the start. `Robot_Positions.Use_PLC_Routing` start value changed FALSE to TRUE (DB10 re-imported, compiled, not downloaded). It was FALSE until now only because I defaulted it off until the routes were tested; the owner had not asked for that. A retained value in a running PLC is not reset by a normal download, so the online value may still be what it was.
+
+### Investigating "invalid target position" (2026-11-25 17:19)
+Pi log: route to Pickup. Step 1 (XYZ across to (90, -137, 110)) cmd_id 30 reached DONE at 17:19:47.19; step 2 (XYZ down to (90, -137, -32)) cmd_id 31 was REJECTED at once, reason 1 (INVALID_TARGET) at 17:19:47.37. The message had no "XYZ-only" refusal note, so the command count was not 1 (no Execute_Move seen, or two commands, or a zero target). Cause not yet found. The Pi now logs what it saw when it rejects (build 4e9dbc2).
