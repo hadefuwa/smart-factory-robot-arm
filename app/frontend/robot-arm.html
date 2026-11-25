@@ -256,7 +256,7 @@
     .plc-pill { display: inline-flex; align-items: center; gap: 0.35rem; padding: 0.3rem 0.65rem; border-radius: 999px; font-size: 0.72rem; font-weight: 700; background: var(--bg-card); border: 1px solid var(--border); color: var(--text-secondary); }
     .plc-pill.online { color: var(--status-success); border-color: var(--status-success); }
     .plc-group { margin-bottom: 0.5rem; }
-    #tab-status .ra-section, #tab-graphs .ra-section { margin-bottom: 0.7rem; }
+    #tab-status .ra-section, #tab-monitor .ra-section, #tab-graphs .ra-section { margin-bottom: 0.7rem; }
     .plc-group-title { font-size: 0.65rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.08em; color: var(--text-muted); margin-bottom: 0.3rem; padding-bottom: 0.15rem; border-bottom: 1px solid var(--border); }
     .plc-var-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(128px, 1fr)); gap: 0.35rem; }
     .plc-var-card { background: var(--bg-card); border: 1px solid var(--border); border-radius: 0.5rem; padding: 0.35rem 0.6rem; }
@@ -479,6 +479,9 @@
           </button>
           <button class="ra-tab" data-tab="protection">
             <i class="material-icons" style="font-size:16px">health_and_safety</i> Protection
+          </button>
+          <button class="ra-tab" data-tab="monitor">
+            <i class="material-icons" style="font-size:16px">monitor_heart</i> Servo Status
           </button>
           <button class="ra-tab" data-tab="graphs">
             <i class="material-icons" style="font-size:16px">show_chart</i> Graphs
@@ -760,21 +763,6 @@
             </div>
           </div>
 
-          <div class="ra-section">
-            <div class="ra-section-title" style="display:flex;justify-content:space-between">
-              <span>Live Servo Status</span>
-              <span id="lastPollTime" style="font-size:0.72rem;color:var(--text-muted)"></span>
-            </div>
-            <pre class="ra-log" id="statusBox">Waiting for first poll…</pre>
-          </div>
-          <div class="ctrl-row" style="margin-top:0.5rem">
-            <button class="ra-btn ra-btn-ghost ra-btn-sm" id="copyStatusBtn">
-              <i class="material-icons" style="font-size:14px">content_copy</i> Copy JSON
-            </button>
-            <button class="ra-btn ra-btn-ghost ra-btn-sm" id="refreshStatusBtn">
-              <i class="material-icons" style="font-size:14px">refresh</i> Refresh Now
-            </button>
-          </div>
         </div>
 
         <!-- ═══════════════════════════════════════════════════════ -->
@@ -1290,6 +1278,25 @@
               <button class="ra-btn ra-btn-primary ra-btn-sm" id="faultCfgSaveBtn">Save Thresholds</button>
               <span id="faultCfgMsg" style="font-size:0.8rem;min-height:1em"></span>
             </div>
+          </div>
+        </div>
+
+        <!-- Monitor group (Manual mode): live servo status JSON, then the graphs below it -->
+        <div class="ra-panel" id="tab-monitor">
+          <div class="ra-section">
+            <div class="ra-section-title" style="display:flex;justify-content:space-between">
+              <span>Live Servo Status</span>
+              <span id="lastPollTime" style="font-size:0.72rem;color:var(--text-muted)"></span>
+            </div>
+            <pre class="ra-log" id="statusBox">Waiting for first poll…</pre>
+          </div>
+          <div class="ctrl-row" style="margin-top:0.5rem">
+            <button class="ra-btn ra-btn-ghost ra-btn-sm" id="copyStatusBtn">
+              <i class="material-icons" style="font-size:14px">content_copy</i> Copy JSON
+            </button>
+            <button class="ra-btn ra-btn-ghost ra-btn-sm" id="refreshStatusBtn">
+              <i class="material-icons" style="font-size:14px">refresh</i> Refresh Now
+            </button>
           </div>
         </div>
 
