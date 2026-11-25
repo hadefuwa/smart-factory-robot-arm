@@ -225,20 +225,19 @@
           ? ('DB' + dbNumber + '.DBX' + (mappingInfo.byte !== undefined ? mappingInfo.byte : 0) + '.' + (mappingInfo.bit !== undefined ? mappingInfo.bit : 0))
           : ('DB' + dbNumber + '.DBW' + (mappingInfo.byte !== undefined ? mappingInfo.byte : 0));
         var displayVal = formatPlcValue(field, value, plcConnected);
-        var valClass = !plcConnected
-          ? ' offline'
-          : (field.type === 'bool' ? (value ? ' bool-true' : ' bool-false') : '');
+        // Booleans show as an indicator circle (green = TRUE), like the HMI; numbers show their value.
+        var right = field.type === 'bool'
+          ? '<span class="plc-led' + (plcConnected && value ? ' on' : '') + '"></span>'
+          : '<span class="plc-var-value' + (plcConnected ? '' : ' offline') + '">' + displayVal + '</span>';
         html +=
-          '<div class="plc-var-card">' +
-            '<div class="plc-var-label">' + field.label + '</div>' +
-            '<div class="plc-var-value' + valClass + '">' + displayVal + '</div>' +
-            '<div class="plc-var-meta">' + address + '</div>' +
+          '<div class="plc-var-card" title="' + address + '">' +
+            '<span class="plc-var-label">' + field.label + '</span>' + right +
           '</div>';
       });
       html += '</div></div>';
     });
 
-    grid.innerHTML = html;
+    grid.innerHTML = '<div class="plc-groups">' + html + '</div>';
   }
 
   async function withBtn(btn, fn) {

@@ -258,14 +258,16 @@
     .plc-group { margin-bottom: 0.5rem; }
     #tab-status .ra-section, #tab-monitor .ra-section, #tab-graphs .ra-section { margin-bottom: 0.7rem; }
     .plc-group-title { font-size: 0.65rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.08em; color: var(--text-muted); margin-bottom: 0.3rem; padding-bottom: 0.15rem; border-bottom: 1px solid var(--border); }
-    .plc-var-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(128px, 1fr)); gap: 0.35rem; }
-    .plc-var-card { background: var(--bg-card); border: 1px solid var(--border); border-radius: 0.5rem; padding: 0.35rem 0.6rem; }
-    .plc-var-label { font-size: 0.62rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; color: var(--text-muted); margin-bottom: 0.1rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-    .plc-var-value { font-size: 0.88rem; font-weight: 700; color: var(--text-primary); font-family: var(--font-mono); line-height: 1.25; min-height: 1.1rem; }
-    .plc-var-meta { font-size: 0.62rem; color: var(--text-muted); margin-top: 0; }
-    .plc-var-value.bool-true { color: var(--status-success); }
-    .plc-var-value.bool-false { color: var(--text-secondary); }
-    .plc-var-value.offline { color: var(--text-muted); font-size: 0.9rem; }
+    /* DB125 list in the style of the HMI I/O screen: grey bar, label on the left, indicator circle on the right */
+    .plc-groups { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 1.2rem; align-items: start; }
+    .plc-group-title { font-size: 0.8rem; text-align: center; color: var(--text-secondary); }
+    .plc-var-grid { display: flex; flex-direction: column; gap: 0.3rem; }
+    .plc-var-card { display: flex; align-items: center; justify-content: space-between; gap: 0.6rem; background: #4a4a4a; border: 1px solid #2f8fe8; padding: 0.3rem 0.5rem 0.3rem 0.65rem; min-height: 2.2rem; }
+    .plc-var-label { font-size: 0.95rem; font-weight: 500; color: #fff; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .plc-var-value { font-size: 0.9rem; font-weight: 700; color: #fff; font-family: var(--font-mono); white-space: nowrap; }
+    .plc-var-value.offline { color: #bbb; }
+    .plc-led { flex: none; width: 1.55rem; height: 1.55rem; border-radius: 50%; background: #bdbdbd; border: 2px solid #3b8de0; box-sizing: border-box; }
+    .plc-led.on { background: #00ee00; box-shadow: 0 0 6px rgba(0,238,0,0.65); }
 
     /* ── Control mode bar ── */
     .mode-bar { display:flex; align-items:center; gap:0.5rem; flex-wrap:wrap; margin-bottom:0.9rem; padding:0.5rem 0.7rem; background:var(--bg-card); border:1px solid var(--border); border-radius:0.75rem; }
