@@ -652,3 +652,6 @@ FB19 and the HMI buttons are the owner's to change (they still write the command
 **Pi side:** unchanged. A command raised and cleared by FB8 looks the same to the Pi (cmd_id, run to completion).
 
 **Not verified:** nothing has run on a PLC. Compiles with 0 errors. Needs: FB19 changes, HMI button repointing, a PLC download and a supervised full cycle.
+
+### FB8 trimmed to 26 networks, 2026-11-25
+The nine XYZ-loading networks and the four "remember last scan" networks are replaced by one network that calls a small SCL FC, `Robot_Housekeeping` (FC2). Compiles (block and device) with 0 errors; not saved or downloaded.
