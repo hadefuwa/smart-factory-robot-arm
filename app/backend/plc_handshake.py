@@ -13,6 +13,7 @@ Layout (all Int are big-endian S7 INT; offsets confirmed in TIA, 2026-11-16):
     46  plc_heartbeat  PLC -> Pi   +1 each PLC scan
     48.0 use_handshake PLC         TRUE = PLC takes arrival from the Pi
     50  tool_rotation  PLC         Toolhead (J6) rotation in degrees for plain XYZ moves
+    52.0 plc_routing   PLC         TRUE = the PLC plans every move: the Pi only executes XYZ (and Home)
 
 The Pi owns bytes 34..45 and writes them in ONE write so the PLC can never see
 a new ack_id with an old state. The Pi never writes bytes 32-33 or 46..48 (PLC
@@ -32,7 +33,7 @@ from typing import Callable, Dict, Optional
 IF_VERSION = 1
 
 HS_OFFSET = 32                 # first byte of the HS block
-HS_READ_LEN = 20               # bytes 32..51 (cmd_id .. use_handshake, then tool_rotation at 50)
+HS_READ_LEN = 22               # bytes 32..53 (cmd_id .. use_handshake, tool_rotation at 50, plc_routing at 52.0)
 STATUS_OFFSET = 34             # first Pi-owned byte (ack_id)
 STATUS_LEN = 12                # bytes 34..45 (ack_id .. if_version)
 
@@ -87,6 +88,7 @@ def parse_block(data: bytes) -> Dict[str, object]:
         'plc_heartbeat': plc_heartbeat,
         'use_handshake': bool(data[16] & 0x01),
         'tool_rotation': tool_rotation,
+        'plc_routing': bool(data[20] & 0x01),
     }
 
 

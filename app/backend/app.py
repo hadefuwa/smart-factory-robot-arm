@@ -1263,6 +1263,19 @@ def _hs_is_xyz(cache: Dict[str, Any]) -> bool:
 HS_TOOL_ROTATION_LIMIT_DEG = 170.0
 
 
+def _hs_xyz_only(cache: Dict[str, Any]) -> bool:
+    """True when the Pi must do nothing but execute XYZ moves (and the joint-zero Home): the PLC says it
+    plans every move (DB125 `plc_routing` bit, byte 52.0), or config robot_arm.handshake_xyz_only is true.
+    Station commands (Pickup / Pallet / Quarantine) are then refused as INVALID_TARGET: the Pi no longer
+    uses its taught positions, approach points or routes."""
+    if bool(cache.get('db125_hs_plc_routing')):
+        return True
+    try:
+        return bool((load_config().get('robot_arm') or {}).get('handshake_xyz_only', False))
+    except (TypeError, ValueError):
+        return False
+
+
 def _hs_xyz_rotation(cache: Dict[str, Any]) -> Optional[float]:
     """Toolhead (J6) angle for a plain XYZ move: the PLC's `Handshake.tool_rotation` (DB125 byte 50, degrees),
     limited to +/-170. J6 turns toward it along the path. None if the PLC value is missing."""
@@ -1277,6 +1290,9 @@ def _hs_command_count(cache: Dict[str, Any]) -> int:
     """How many commands the PLC is asking for (must be exactly 1). An XYZ move to (0, 0, 0) is
     counted as 0, so it fails as INVALID_TARGET instead of sending the arm to the origin."""
     stations = _hs_station_count(cache)
+    if stations and _hs_xyz_only(cache) and any(
+            cache.get(k) for k in ('db125_pickup_command', 'db125_pallet_command', 'db125_quarantine_command')):
+        return 0            # XYZ-only mode: a station command is refused (INVALID_TARGET)
     if stations:
         return stations
     if _hs_is_xyz(cache):
@@ -1574,7 +1590,10 @@ def _hs_update(cache: Dict[str, Any]) -> None:
         log_event('handshake', 'accepted', f'cmd_id {cmd_id} accepted', severity=SEVERITY_INFO, cmd_id=cmd_id)
     elif result == 'rejected':
         _reset_auto_move_state()
-        log_event('handshake', 'rejected', f'cmd_id {cmd_id} failed at once, reason {m.reason}',
+        xyz_only_refusal = _hs_xyz_only(cache) and any(
+            cache.get(k) for k in ('db125_pickup_command', 'db125_pallet_command', 'db125_quarantine_command'))
+        log_event('handshake', 'rejected', f'cmd_id {cmd_id} failed at once, reason {m.reason}'
+                  + (' (PLC routing: the Pi only executes XYZ, station commands are refused)' if xyz_only_refusal else ''),
                   severity=SEVERITY_WARN, cmd_id=cmd_id, fail_reason=m.reason)
     elif result == 'active' and blocker:
         _hs_fail(blocker, 'blocked while moving')

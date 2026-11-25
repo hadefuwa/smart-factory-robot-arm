@@ -243,6 +243,47 @@ class TickTests(unittest.TestCase):
         self.command(1, 'pickup')
         self.assertIsNone(self.ik.call_args.kwargs.get('end_j6'))
 
+    # ---- PLC routing / XYZ-only: the Pi refuses station commands and only executes XYZ (and Home) ----
+    def test_xyz_only_refuses_a_station_command(self):
+        self.first_look()
+        self.cache['db125_hs_plc_routing'] = True
+        snap = self.command(1, 'pickup')
+        self.assertEqual((snap['move_state'], snap['fail_reason']), (hs.MOVE_FAILED, hs.FAIL_INVALID_TARGET))
+        self.assertFalse(self.ik.called)
+
+    def test_xyz_only_refuses_pallet_and_quarantine_too(self):
+        self.first_look()
+        self.cache['db125_hs_plc_routing'] = True
+        for n, station in ((1, 'pallet'), (2, 'quarantine')):
+            snap = self.command(n, station)
+            self.assertEqual(snap['fail_reason'], hs.FAIL_INVALID_TARGET)
+        self.assertFalse(self.ik.called)
+
+    def test_xyz_only_still_executes_xyz_moves(self):
+        self.first_look()
+        self.cache['db125_hs_plc_routing'] = True
+        snap = self.xyz_command(1)
+        self.assertEqual((snap['ack_id'], snap['move_state']), (1, hs.MOVE_MOVING))
+        self.assertEqual(tuple(self.ik.call_args[0][:3]), (150.0, 40.0, 200.0))
+
+    def test_xyz_only_still_runs_the_joint_zero_home(self):
+        self.cache['db125_hs_plc_routing'] = True
+        sent = self.start_joint_home()
+        self.assertEqual(app.plc_handshake_machine.state, hs.MOVE_MOVING)
+        self.assertTrue(any(c['command'] == 'moveJoint' for c in sent))
+
+    def test_config_flag_forces_xyz_only(self):
+        CFG['robot_arm']['handshake_xyz_only'] = True
+        self.addCleanup(CFG['robot_arm'].pop, 'handshake_xyz_only', None)
+        self.first_look()
+        snap = self.command(1, 'pickup')
+        self.assertEqual(snap['fail_reason'], hs.FAIL_INVALID_TARGET)
+
+    def test_stations_still_work_when_the_plc_does_not_say_routing(self):
+        self.first_look()
+        snap = self.command(1, 'pickup')
+        self.assertEqual((snap['move_state'], snap['fail_reason']), (hs.MOVE_MOVING, 0))
+
     def test_xyz_command_to_the_origin_is_rejected_as_invalid_target(self):
         self.first_look()
         snap = self.xyz_command(1, 0, 0, 0)
