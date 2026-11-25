@@ -77,22 +77,7 @@
     { key: 'target_z',              label: 'Target Z',        type: 'int',  unit: 'mm', group: 'PLC Commands' }
   ];
 
-  var DEFAULT_DIMENSIONS_CONFIG = {
-    joints: [
-      { joint: 1, name: 'joint1_base_yaw', originMm: { x: 0, y: 0, z: 122 }, rpyDeg: { roll: 0, pitch: 0, yaw: 0 }, axis: { x: 0, y: 0, z: 1 }, zeroOffsetDegrees: 0, limits: { lowerDegrees: -180, upperDegrees: 180, effort: 10, velocity: 2 } },
-      { joint: 2, name: 'joint2_shoulder_pitch', originMm: { x: 0, y: 0, z: 0 }, rpyDeg: { roll: 0, pitch: 0, yaw: 0 }, axis: { x: 0, y: 1, z: 0 }, zeroOffsetDegrees: -90, limits: { lowerDegrees: -90, upperDegrees: 90, effort: 10, velocity: 2 } },
-      { joint: 3, name: 'joint3_elbow_pitch', originMm: { x: 161.78, y: 0, z: 0 }, rpyDeg: { roll: 0, pitch: 0, yaw: 0 }, axis: { x: 0, y: -1, z: 0 }, zeroOffsetDegrees: 0, limits: { lowerDegrees: -100, upperDegrees: 100, effort: 10, velocity: 2 } },
-      { joint: 4, name: 'joint4_wrist_roll', originMm: { x: 148.2, y: 0, z: 0 }, rpyDeg: { roll: 0, pitch: 0, yaw: 0 }, axis: { x: 1, y: 0, z: 0 }, zeroOffsetDegrees: 0, limits: { lowerDegrees: -180, upperDegrees: 180, effort: 5, velocity: 3 } },
-      { joint: 5, name: 'joint5_wrist_pitch', originMm: { x: 30, y: 0, z: 0 }, rpyDeg: { roll: 0, pitch: 0, yaw: 0 }, axis: { x: 0, y: 1, z: 0 }, zeroOffsetDegrees: 0, limits: { lowerDegrees: -90, upperDegrees: 90, effort: 5, velocity: 3 } },
-      { joint: 6, name: 'joint6_wrist_yaw', originMm: { x: 42, y: 0, z: 0 }, rpyDeg: { roll: 0, pitch: 0, yaw: 0 }, axis: { x: 0, y: 0, z: 1 }, zeroOffsetDegrees: 0, limits: { lowerDegrees: -180, upperDegrees: 180, effort: 5, velocity: 3 } }
-    ],
-    tcp: {
-      offsetMm: { x: 83, y: 0, z: 0 },
-      toolAxisLocal: { x: 1, y: 0, z: 0 }
-    }
-  };
 
-  var dimensionsConfig = null;
 
   // ── Comms log ─────────────────────────────────────────────────────────────
   var COMMS_LOG_MAX = 500;
@@ -174,11 +159,6 @@
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body)
     });
-  }
-
-  function dbgOut(elId, data) {
-    var e = el(elId);
-    if (e) e.textContent = typeof data === 'string' ? data : JSON.stringify(data, null, 2);
   }
 
   function formatPlcValue(field, value, plcConnected) {
@@ -364,34 +344,6 @@
 
   // ── API calls ─────────────────────────────────────────────────────────────
 
-  async function connectRobotArm() {
-    try {
-      var host = (el('piHost') && el('piHost').value.trim()) || 'localhost';
-      var port = Number((el('piPort') && el('piPort').value) || 8090);
-      var data = await apiRequest('/api/robot-arm/connect', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ host: host, port: port })
-      });
-      var txt = el('connectionText');
-      if (txt) txt.textContent = data.success ? ('Connected to ' + host + ':' + port) : 'Connect failed';
-    } catch (e) {
-      var txt2 = el('connectionText');
-      if (txt2) txt2.textContent = 'Error: ' + e.message;
-    }
-  }
-
-  async function disconnectRobotArm() {
-    try {
-      await apiRequest('/api/robot-arm/disconnect', { method: 'POST' });
-      var txt = el('connectionText');
-      if (txt) txt.textContent = 'Disconnected';
-    } catch (e) {
-      var txt2 = el('connectionText');
-      if (txt2) txt2.textContent = 'Error: ' + e.message;
-    }
-  }
-
   async function moveJoint() {
     try {
       var joint = Number((el('jointNumber') && el('jointNumber').value) || 1);
@@ -428,12 +380,6 @@
     if (box) {
       box.textContent = eventLog.slice().reverse().join('\n');
     }
-  }
-
-  function clearEventLog() {
-    eventLog = [];
-    var box = el('eventLogOut');
-    if (box) box.textContent = 'Log cleared.';
   }
 
   // ── Comms log functions ───────────────────────────────────────────────────
@@ -1550,18 +1496,6 @@
     }
   }
 
-  async function scanServos(maxId) {
-    var outId = maxId > 20 ? 'dbgScanOut' : 'scanOut';
-    dbgOut(outId, 'Scanning IDs 1-' + maxId + '…');
-    try {
-      var timeout = maxId > 20 ? 180 : 15;
-      var d = await cmd({ command: 'scanServos', maxId: maxId, baudRates: [1000000], timeout: 100, _recvTimeout: timeout }, timeout);
-      dbgOut(outId, d.bridge_response || d);
-    } catch (e) {
-      dbgOut(outId, { error: e.message });
-    }
-  }
-
   async function copyStatusToClipboard() {
     var box = el('statusBox');
     if (!box || !box.textContent) return;
@@ -1851,66 +1785,6 @@
   }
 
   // ── debug handlers ────────────────────────────────────────────────────────
-
-  async function dbgEcho() {
-    try { dbgOut('dbgEchoOut', (await cmd({ command: 'echo' })).bridge_response); }
-    catch (e) { dbgOut('dbgEchoOut', { error: e.message }); }
-  }
-
-  async function dbgPortInfo() {
-    try { dbgOut('dbgPortOut', (await cmd({ command: 'getPortInfo' })).bridge_response); }
-    catch (e) { dbgOut('dbgPortOut', { error: e.message }); }
-  }
-
-  async function dbgGetLogs() {
-    try {
-      var d = await cmd({ command: 'getLogs', count: 60 });
-      var r = d.bridge_response || d;
-      var entries = r.entries || [];
-      var text = entries.map(function (e) {
-        return '[' + (e.level || 'LOG').toUpperCase() + '] ' + new Date(e.t).toISOString().slice(11, 23) + ' ' + e.msg;
-      }).join('\n');
-      dbgOut('dbgLogsOut', text || '(no logs)');
-    } catch (e) { dbgOut('dbgLogsOut', { error: e.message }); }
-  }
-
-  async function dbgSetDebug(enabled) {
-    try { dbgOut('dbgEchoOut', (await cmd({ command: 'setDebug', enabled: enabled })).bridge_response); }
-    catch (e) { dbgOut('dbgEchoOut', { error: e.message }); }
-  }
-
-  async function dbgRawPing() {
-    try {
-      var id = Number((el('pingId') && el('pingId').value) || 1);
-      dbgOut('dbgPingOut', (await cmd({ command: 'rawPing', id: id })).bridge_response);
-    } catch (e) { dbgOut('dbgPingOut', { error: e.message }); }
-  }
-
-  async function dbgReadRegister() {
-    try {
-      var id   = Number((el('regId')   && el('regId').value)   || 1);
-      var addr = Number((el('regAddr') && el('regAddr').value) || 56);
-      var len  = Number((el('regLen')  && el('regLen').value)  || 2);
-      var d = await cmd({ command: 'readRegister', id: id, register: addr, length: len });
-      var r = d.bridge_response || d;
-      if (r.success && r.bytes) {
-        var extra = '';
-        if (addr === 56 && len >= 2) {
-          var pos = r.bytes[0] | (r.bytes[1] << 8);
-          extra = '\n→ pos=' + pos + ' (' + ((pos - 2048) / (2048 / 180)).toFixed(1) + '°)';
-        }
-        dbgOut('dbgRegOut', JSON.stringify(r, null, 2) + extra);
-      } else {
-        dbgOut('dbgRegOut', r);
-      }
-    } catch (e) { dbgOut('dbgRegOut', { error: e.message }); }
-  }
-
-  function dbgClearAll() {
-    ['dbgEchoOut','dbgPortOut','dbgLogsOut','dbgPingOut','dbgRegOut','dbgScanOut','scanOut'].forEach(function (id) {
-      var e = el(id); if (e) e.textContent = '—';
-    });
-  }
 
   // ── Named positions ───────────────────────────────────────────────────────
 
@@ -2438,131 +2312,6 @@
   }
 
   // ── fault thresholds (loaded once, updated on save) ──────────────────────
-  function cloneConfig(config) {
-    return JSON.parse(JSON.stringify(config || DEFAULT_DIMENSIONS_CONFIG));
-  }
-
-  function numberInputValue(id, fallback) {
-    var input = el(id);
-    var value = Number(input && input.value);
-    return Number.isFinite(value) ? value : fallback;
-  }
-
-  function setInputValue(id, value) {
-    var input = el(id);
-    if (input) input.value = Number.isFinite(Number(value)) ? value : 0;
-  }
-
-  function setDimsMsg(message, isError) {
-    var msg = el('dimsConfigMsg');
-    if (!msg) return;
-    msg.textContent = message || '';
-    msg.style.color = isError ? 'var(--status-danger)' : 'var(--status-success)';
-    clearTimeout(msg._t);
-    if (message) msg._t = setTimeout(function () { msg.textContent = ''; }, 4500);
-  }
-
-  function dimField(id, label, step) {
-    return '<div class="dimension-field"><label>' + label + '</label><input type="number" step="' + step + '" id="' + id + '"></div>';
-  }
-
-  function renderDimensionsConfig(config) {
-    dimensionsConfig = cloneConfig(config);
-    var grid = el('jointDimensionsGrid');
-    if (!grid) return;
-    grid.innerHTML = '';
-
-    (dimensionsConfig.joints || []).forEach(function (joint) {
-      var n = joint.joint;
-      var card = document.createElement('div');
-      card.className = 'dimension-card';
-      card.innerHTML =
-        '<h4><span>Joint ' + n + '</span><span class="dimension-joint-name">' + (joint.name || '') + '</span></h4>' +
-        '<div class="dimension-subtitle">Origin (mm)</div><div class="dimension-fields">' +
-          dimField('dimJ' + n + 'OriginX', 'X', 0.1) + dimField('dimJ' + n + 'OriginY', 'Y', 0.1) + dimField('dimJ' + n + 'OriginZ', 'Z', 0.1) +
-        '</div><div class="dimension-subtitle">RPY (deg)</div><div class="dimension-fields">' +
-          dimField('dimJ' + n + 'Roll', 'Roll', 0.1) + dimField('dimJ' + n + 'Pitch', 'Pitch', 0.1) + dimField('dimJ' + n + 'Yaw', 'Yaw', 0.1) +
-        '</div><div class="dimension-subtitle">Rotation Axis</div><div class="dimension-fields">' +
-          dimField('dimJ' + n + 'AxisX', 'X', 0.01) + dimField('dimJ' + n + 'AxisY', 'Y', 0.01) + dimField('dimJ' + n + 'AxisZ', 'Z', 0.01) +
-        '</div><div class="dimension-subtitle">Calibration and Limits</div><div class="dimension-fields dimension-wide">' +
-          dimField('dimJ' + n + 'Zero', 'Zero', 0.1) + dimField('dimJ' + n + 'Lower', 'Min', 0.1) + dimField('dimJ' + n + 'Upper', 'Max', 0.1) + dimField('dimJ' + n + 'Effort', 'Effort', 0.1) +
-        '</div>';
-      grid.appendChild(card);
-
-      setInputValue('dimJ' + n + 'OriginX', joint.originMm && joint.originMm.x);
-      setInputValue('dimJ' + n + 'OriginY', joint.originMm && joint.originMm.y);
-      setInputValue('dimJ' + n + 'OriginZ', joint.originMm && joint.originMm.z);
-      setInputValue('dimJ' + n + 'Roll', joint.rpyDeg && joint.rpyDeg.roll);
-      setInputValue('dimJ' + n + 'Pitch', joint.rpyDeg && joint.rpyDeg.pitch);
-      setInputValue('dimJ' + n + 'Yaw', joint.rpyDeg && joint.rpyDeg.yaw);
-      setInputValue('dimJ' + n + 'AxisX', joint.axis && joint.axis.x);
-      setInputValue('dimJ' + n + 'AxisY', joint.axis && joint.axis.y);
-      setInputValue('dimJ' + n + 'AxisZ', joint.axis && joint.axis.z);
-      setInputValue('dimJ' + n + 'Zero', joint.zeroOffsetDegrees);
-      setInputValue('dimJ' + n + 'Lower', joint.limits && joint.limits.lowerDegrees);
-      setInputValue('dimJ' + n + 'Upper', joint.limits && joint.limits.upperDegrees);
-      setInputValue('dimJ' + n + 'Effort', joint.limits && joint.limits.effort);
-    });
-
-    var tcp = dimensionsConfig.tcp || {};
-    var offset = tcp.offsetMm || tcp.overrideOffsetMm || { x: 83, y: 0, z: 0 };
-    var axis = tcp.toolAxisLocal || { x: 1, y: 0, z: 0 };
-    setInputValue('dimTcpOffsetX', offset.x);
-    setInputValue('dimTcpOffsetY', offset.y);
-    setInputValue('dimTcpOffsetZ', offset.z);
-    setInputValue('dimTcpAxisX', axis.x);
-    setInputValue('dimTcpAxisY', axis.y);
-    setInputValue('dimTcpAxisZ', axis.z);
-  }
-
-  function collectDimensionsConfig() {
-    var base = cloneConfig(dimensionsConfig || DEFAULT_DIMENSIONS_CONFIG);
-    return {
-      joints: (base.joints || []).map(function (joint) {
-        var n = joint.joint;
-        return {
-          joint: n,
-          name: joint.name || ('Joint ' + n),
-          originMm: { x: numberInputValue('dimJ' + n + 'OriginX', 0), y: numberInputValue('dimJ' + n + 'OriginY', 0), z: numberInputValue('dimJ' + n + 'OriginZ', 0) },
-          rpyDeg: { roll: numberInputValue('dimJ' + n + 'Roll', 0), pitch: numberInputValue('dimJ' + n + 'Pitch', 0), yaw: numberInputValue('dimJ' + n + 'Yaw', 0) },
-          axis: { x: numberInputValue('dimJ' + n + 'AxisX', 0), y: numberInputValue('dimJ' + n + 'AxisY', 0), z: numberInputValue('dimJ' + n + 'AxisZ', 1) },
-          zeroOffsetDegrees: numberInputValue('dimJ' + n + 'Zero', 0),
-          limits: { lowerDegrees: numberInputValue('dimJ' + n + 'Lower', -180), upperDegrees: numberInputValue('dimJ' + n + 'Upper', 180), effort: numberInputValue('dimJ' + n + 'Effort', 5), velocity: joint.limits && Number.isFinite(Number(joint.limits.velocity)) ? Number(joint.limits.velocity) : 3 }
-        };
-      }),
-      tcp: {
-        offsetMm: { x: numberInputValue('dimTcpOffsetX', 42), y: numberInputValue('dimTcpOffsetY', 0), z: numberInputValue('dimTcpOffsetZ', 0) },
-        toolAxisLocal: { x: numberInputValue('dimTcpAxisX', 1), y: numberInputValue('dimTcpAxisY', 0), z: numberInputValue('dimTcpAxisZ', 0) }
-      }
-    };
-  }
-
-  async function loadDimensionsConfig() {
-    try {
-      var d = await apiRequest('/api/robot-arm/dimensions-config');
-      renderDimensionsConfig((d && d.config) || DEFAULT_DIMENSIONS_CONFIG);
-      setDimsMsg('Dimensions loaded');
-    } catch (e) {
-      renderDimensionsConfig(DEFAULT_DIMENSIONS_CONFIG);
-      setDimsMsg('Loaded defaults: ' + e.message, true);
-    }
-  }
-
-  async function saveDimensionsConfig() {
-    var config = collectDimensionsConfig();
-    try {
-      var d = await apiRequest('/api/robot-arm/dimensions-config', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ config: config })
-      });
-      dimensionsConfig = cloneConfig(config);
-      setDimsMsg('Dimensions saved' + (d.applied_to_bridge ? ' and applied to bridge' : ' (saved; bridge not connected)'));
-    } catch (e) {
-      setDimsMsg('Save error: ' + e.message, true);
-    }
-  }
-
   var faultThresholds = { temp_max_c: 60, voltage_min_v: 7.0, load_max_pct: 80 };
 
   async function loadFaultConfig() {
@@ -2768,99 +2517,7 @@
   // ── event bindings ────────────────────────────────────────────────────────
 
   function bindEvents() {
-    // Settings tab — connection
     var b;
-    if ((b = el('connectBtn')))    b.addEventListener('click', function () { withBtn(b, connectRobotArm); });
-    if ((b = el('disconnectBtn'))) b.addEventListener('click', function () { withBtn(b, disconnectRobotArm); });
-
-    // Settings tab — scan
-    if ((b = el('scanBtn')))     b.addEventListener('click', function () { withBtn(b, function () { return scanServos(6); }); });
-    if ((b = el('scanFullBtn'))) b.addEventListener('click', function () { withBtn(b, function () { return scanServos(253); }); });
-
-    // Settings tab — poll interval
-    if ((b = el('setPollBtn'))) {
-      b.addEventListener('click', function () {
-        var v = Number((el('pollInterval') && el('pollInterval').value) || 500);
-        POLL_INTERVAL_MS = Math.max(200, Math.min(5000, v));
-        startPolling();
-        showMsg('Poll interval set to ' + POLL_INTERVAL_MS + 'ms');
-      });
-    }
-
-    // Settings tab — torque limit slider live display
-    var sliderEl = el('torqueLimitSlider');
-    if (sliderEl) {
-      sliderEl.addEventListener('input', function () {
-        var disp = el('torqueLimitDisplay');
-        if (disp) disp.textContent = sliderEl.value + '%';
-      });
-    }
-
-    // Settings tab — apply torque limit
-    if ((b = el('applyTorqueLimitBtn'))) {
-      b.addEventListener('click', function () {
-        withBtn(b, async function () {
-          var pct = Number((el('torqueLimitSlider') && el('torqueLimitSlider').value) || 50);
-          var msgEl = el('torqueLimitMsg');
-          try {
-            await cmd({ command: 'setTorqueLimit', percent: pct });
-            logEvent('info', 'Torque limit set to ' + pct + '%');
-            if (msgEl) { msgEl.style.color = 'var(--status-success)'; msgEl.textContent = 'Applied — all motors limited to ' + pct + '%'; }
-          } catch (e) {
-            logEvent('error', 'setTorqueLimit error: ' + e.message);
-            if (msgEl) { msgEl.style.color = 'var(--status-danger)'; msgEl.textContent = 'Error: ' + e.message; }
-          }
-        });
-      });
-    }
-
-    // Settings tab — stall detection config (client-side storage only; updates summary text)
-    function updateStallSummary() {
-      var polls   = Number((el('stallPolls')      && el('stallPolls').value)      || 4);
-      var pollMs  = Number((el('stallPollMs')      && el('stallPollMs').value)      || 200);
-      var timeout = Number((el('stallTimeoutSec') && el('stallTimeoutSec').value) || 8);
-      var sumEl   = el('stallTimeSummary');
-      var toEl    = el('stallTimeoutSummary');
-      if (sumEl) sumEl.textContent = polls + ' \u00d7 ' + pollMs + 'ms = ' + (polls * pollMs) + 'ms';
-      if (toEl)  toEl.textContent  = timeout + 's';
-    }
-    ['stallPolls', 'stallPollMs', 'stallTimeoutSec', 'stallDelta'].forEach(function (id) {
-      var inp = el(id);
-      if (inp) inp.addEventListener('input', updateStallSummary);
-    });
-    updateStallSummary();
-
-    if ((b = el('applyStallConfigBtn'))) {
-      b.addEventListener('click', function () {
-        withBtn(b, async function () {
-          var cfg = {
-            delta:      Number((el('stallDelta')      && el('stallDelta').value)      || 5),
-            polls:      Number((el('stallPolls')      && el('stallPolls').value)      || 4),
-            pollMs:     Number((el('stallPollMs')      && el('stallPollMs').value)      || 200),
-            timeoutSec: Number((el('stallTimeoutSec') && el('stallTimeoutSec').value) || 8)
-          };
-          var msgEl = el('stallConfigMsg');
-          try {
-            await cmd({ command: 'setStallConfig', config: cfg });
-            logEvent('info', 'Stall config: delta=' + cfg.delta + ' polls=' + cfg.polls + ' pollMs=' + cfg.pollMs + ' timeout=' + cfg.timeoutSec + 's');
-            if (msgEl) { msgEl.style.color = 'var(--status-success)'; msgEl.textContent = 'Stall config applied'; }
-            updateStallSummary();
-          } catch (e) {
-            // Server may not support this command yet — show the values locally
-            if (msgEl) { msgEl.style.color = 'var(--status-warning)'; msgEl.textContent = 'Saved locally (server restart needed to persist)'; }
-            updateStallSummary();
-          }
-        });
-      });
-    }
-
-    // Joint dimensions tab
-    if ((b = el('dimsReloadBtn'))) b.addEventListener('click', function () { withBtn(b, loadDimensionsConfig); });
-    if ((b = el('dimsDefaultsBtn'))) b.addEventListener('click', function () {
-      renderDimensionsConfig(DEFAULT_DIMENSIONS_CONFIG);
-      setDimsMsg('Defaults loaded into the form');
-    });
-    if ((b = el('dimsSaveBtn'))) b.addEventListener('click', function () { withBtn(b, saveDimensionsConfig); });
 
     // Joint control tab — quick actions
     if ((b = el('homeAllBtn')))   b.addEventListener('click', function () { withBtn(b, homeAll); });
@@ -2885,17 +2542,6 @@
     if ((b = el('refreshStatusBtn'))) b.addEventListener('click', pollStatus);
     if ((b = el('clearGraphBtn'))) b.addEventListener('click', clearAllGraphData);
     if ((b = el('exportGraphCsvBtn'))) b.addEventListener('click', exportXyzGraphCsv);
-
-    // Debug tab
-    if ((b = el('dbgEchoBtn')))      b.addEventListener('click', function () { withBtn(b, dbgEcho); });
-    if ((b = el('dbgPortInfoBtn')))  b.addEventListener('click', function () { withBtn(b, dbgPortInfo); });
-    if ((b = el('dbgLogsBtn')))      b.addEventListener('click', function () { withBtn(b, dbgGetLogs); });
-    if ((b = el('dbgDebugOnBtn')))   b.addEventListener('click', function () { withBtn(b, function () { return dbgSetDebug(true); }); });
-    if ((b = el('dbgDebugOffBtn')))  b.addEventListener('click', function () { withBtn(b, function () { return dbgSetDebug(false); }); });
-    if ((b = el('dbgPingBtn')))      b.addEventListener('click', function () { withBtn(b, dbgRawPing); });
-    if ((b = el('dbgRegBtn')))       b.addEventListener('click', function () { withBtn(b, dbgReadRegister); });
-    if ((b = el('dbgClearBtn')))     b.addEventListener('click', dbgClearAll);
-    if ((b = el('clearEventLogBtn'))) b.addEventListener('click', clearEventLog);
 
     // Faults tab
     if ((b = el('faultCfgSaveBtn'))) b.addEventListener('click', function () { withBtn(b, saveFaultConfig); });
@@ -3521,7 +3167,6 @@
     loadFaultConfig();
     initFaultLog();
     initJog();
-    loadDimensionsConfig();
     setCommsPaused(false);
   }
 
