@@ -663,7 +663,7 @@
     positions: { label: 'Positions & Gripper', icon: 'place',        members: ['positions', 'gripper'] },
     status:    { label: 'Status',              icon: 'monitor_heart', members: ['status'] },
     monitor:   { label: 'Monitor',             icon: 'show_chart',    members: ['monitor', 'graphs'] },
-    setup:     { label: 'Setup',               icon: 'settings',     members: ['settings', 'dimensions', 'protection'] },
+    setup:     { label: 'Setup',               icon: 'settings',     members: ['dimensions', 'protection'] },
     diag:      { label: 'Faults & Diagnostics', icon: 'bug_report',  members: ['faults', 'commslog'] }
   };
   var MODE_GROUPS = {                       // which groups each control mode shows, first one opens by default

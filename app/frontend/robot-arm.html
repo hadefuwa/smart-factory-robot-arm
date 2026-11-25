@@ -467,9 +467,6 @@
           <button class="ra-tab" data-tab="status">
             <i class="material-icons" style="font-size:16px">monitor_heart</i> Live Status
           </button>
-          <button class="ra-tab" data-tab="settings">
-            <i class="material-icons" style="font-size:16px">settings</i> Settings
-          </button>
           <button class="ra-tab" data-tab="dimensions">
             <i class="material-icons" style="font-size:16px">straighten</i> Joint Dimensions
           </button>
@@ -764,117 +761,6 @@
 
         </div>
 
-        <!-- ═══════════════════════════════════════════════════════ -->
-        <!-- TAB 3 — Settings                                        -->
-        <!-- ═══════════════════════════════════════════════════════ -->
-        <div class="ra-panel" id="tab-settings">
-          <div class="ra-commission-note"><i class="material-icons">warning</i> Commissioning only. Changing these settings alters how the arm moves and can damage the arm or the machine.</div>
-          <div class="settings-grid">
-
-            <div class="settings-card">
-              <h4><i class="material-icons" style="font-size:16px">link</i> Bridge Connection</h4>
-              <div class="ra-field" style="margin-bottom:0.5rem">
-                <label class="ra-label">Pi Host / IP</label>
-                <input class="ra-input" id="piHost" value="localhost" style="width:100%">
-              </div>
-              <div class="ra-field" style="margin-bottom:0.7rem">
-                <label class="ra-label">Port</label>
-                <input class="ra-input" id="piPort" type="number" value="8090" style="width:100px">
-              </div>
-              <div class="ctrl-row">
-                <button class="ra-btn ra-btn-primary ra-btn-sm" id="connectBtn">Connect</button>
-                <button class="ra-btn ra-btn-ghost ra-btn-sm" id="disconnectBtn">Disconnect</button>
-              </div>
-              <div id="connectionText" style="margin-top:0.5rem;font-size:0.78rem;color:var(--text-secondary)"></div>
-            </div>
-
-            <div class="settings-card">
-              <h4><i class="material-icons" style="font-size:16px">radar</i> Servo Discovery</h4>
-              <p style="font-size:0.78rem;color:var(--text-secondary);margin-bottom:0.7rem">
-                Quick scan tests IDs 1–6. Full scan tests all 253 IDs across baud rates (~30s).
-              </p>
-              <div class="ctrl-row">
-                <button class="ra-btn ra-btn-ghost ra-btn-sm" id="scanBtn">Quick Scan (1–6)</button>
-                <button class="ra-btn ra-btn-ghost ra-btn-sm" id="scanFullBtn">Full Scan</button>
-              </div>
-              <pre class="dbg-out" id="scanOut" style="margin-top:0.5rem">—</pre>
-            </div>
-
-            <div class="settings-card">
-              <h4><i class="material-icons" style="font-size:16px">speed</i> Poll Interval</h4>
-              <div class="ra-field">
-                <label class="ra-label">Status poll interval (ms)</label>
-                <input class="ra-input" id="pollInterval" type="number" min="200" max="5000" value="500" style="width:110px">
-              </div>
-              <button class="ra-btn ra-btn-ghost ra-btn-sm" id="setPollBtn" style="margin-top:0.6rem">Apply</button>
-            </div>
-
-            <div class="settings-card">
-              <h4><i class="material-icons" style="font-size:16px">electric_bolt</i> Motor Torque Limit</h4>
-              <p style="font-size:0.78rem;color:var(--text-secondary);margin-bottom:0.9rem">
-                Caps the maximum force each servo can produce. Lower values prevent high current draw
-                when the robot is blocked by an obstacle.
-              </p>
-              <div class="ra-field" style="margin-bottom:0.75rem">
-                <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:0.3rem">
-                  <label class="ra-label" style="margin:0">Limit (% of max torque)</label>
-                  <span id="torqueLimitDisplay" style="font-size:1.1rem;font-weight:700;font-family:var(--font-mono);color:var(--text-white)">50%</span>
-                </div>
-                <input type="range" id="torqueLimitSlider" min="10" max="100" step="5" value="50"
-                  style="width:100%;accent-color:var(--accent-start)">
-                <div style="display:flex;justify-content:space-between;font-size:0.68rem;color:var(--text-muted);margin-top:0.2rem">
-                  <span>10% (safer)</span>
-                  <span>100% (full power)</span>
-                </div>
-              </div>
-              <div style="display:flex;align-items:center;gap:0.5rem;flex-wrap:wrap">
-                <button class="ra-btn ra-btn-primary ra-btn-sm" id="applyTorqueLimitBtn">
-                  <i class="material-icons" style="font-size:14px">check</i> Apply to All Motors
-                </button>
-                <span id="torqueLimitMsg" style="font-size:0.76rem;color:var(--status-success);min-height:1em"></span>
-              </div>
-            </div>
-
-            <div class="settings-card">
-              <h4><i class="material-icons" style="font-size:16px">crisis_alert</i> Stall Detection</h4>
-              <p style="font-size:0.78rem;color:var(--text-secondary);margin-bottom:0.9rem">
-                After a move command, the robot monitors joint positions. If a joint stops progressing
-                toward its target it is considered stalled and all motors are stopped.
-              </p>
-              <div style="display:grid;grid-template-columns:1fr 1fr;gap:0.6rem;margin-bottom:0.75rem">
-                <div class="ra-field">
-                  <label class="ra-label">Stuck threshold (steps)</label>
-                  <input class="ra-input" id="stallDelta" type="number" min="1" max="50" value="5" style="width:100%">
-                </div>
-                <div class="ra-field">
-                  <label class="ra-label">Confirm polls</label>
-                  <input class="ra-input" id="stallPolls" type="number" min="2" max="20" value="4" style="width:100%">
-                </div>
-                <div class="ra-field">
-                  <label class="ra-label">Poll interval (ms)</label>
-                  <input class="ra-input" id="stallPollMs" type="number" min="100" max="1000" value="200" style="width:100%">
-                </div>
-                <div class="ra-field">
-                  <label class="ra-label">Move timeout (s)</label>
-                  <input class="ra-input" id="stallTimeoutSec" type="number" min="1" max="30" value="8" style="width:100%">
-                </div>
-              </div>
-              <div style="display:flex;align-items:center;gap:0.5rem;flex-wrap:wrap">
-                <button class="ra-btn ra-btn-primary ra-btn-sm" id="applyStallConfigBtn">
-                  <i class="material-icons" style="font-size:14px">check</i> Apply
-                </button>
-                <span id="stallConfigMsg" style="font-size:0.76rem;color:var(--status-success);min-height:1em"></span>
-              </div>
-              <p style="font-size:0.7rem;color:var(--text-muted);margin-top:0.6rem;line-height:1.5">
-                Stall declared after <span id="stallTimeSummary">4 × 200ms = 800ms</span> of no progress.
-                Timeout aborts the move after <span id="stallTimeoutSummary">8s</span>.
-              </p>
-            </div>
-
-          </div>
-        </div>
-
-        <!-- ═══════════════════════════════════════════════════════ -->
         <!-- TAB 4 - Joint Dimensions -->
         <div class="ra-panel" id="tab-dimensions">
           <div class="ra-section">
