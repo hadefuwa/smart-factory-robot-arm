@@ -558,3 +558,22 @@ after use", but section 12 decoded it from the live PLC as mutual exclusion only
 
 **Not yet tested on hardware:** a tapped HMI button moving the arm to DONE. Needs the arm clear and the owner
 present.
+
+### Live result, 2026-11-25 (build `b26db23`, arm clear, owner at the HMI, DB125 watched read-only at 10 Hz)
+Four momentary HMI taps (bit high for about 0.1 to 0.2 s each, then `cmd_id` back to 0):
+
+| Tap | cmd_id | Result |
+|---|---|---|
+| Home | 58 | `ack_id` 58, MOVING within 0.1 s, kept moving after the bit dropped (31.8 s), DONE at 32.1 s; tip (162, -1, 112), the joint-zero pose |
+| Pickup | 59 | MOVING, DONE at 37.1 s; tip (91, -138, -31), taught pickup (90, -137, -32) |
+| Quarantine | 60 | MOVING, DONE at 49.1 s; tip (275, 23, -111), taught inspection (273, 21, -113) |
+| Pallet | 61 | MOVING, DONE at 61.5 s; tip (1, -167, 61), taught pallet (1, -165, 60) |
+
+Each DONE stayed visible for about 1.6 to 2 s with `cmd_id` 0, then `ack_id` 0 / IDLE. No FAILED, no fault
+reason. The owner confirmed the arm behaved correctly. **Verified on hardware: a tapped button now runs the
+move to DONE.** Each tap was sent after the previous move had finished; superseding a running move with a
+tap was not repeated in this run (it is unit-tested, and was live-tested earlier with a held bit).
+
+Seen in the same capture: `Status.Busy` (byte 0 bit 1) was TRUE only while the bit was held and dropped on
+release, as predicted. So FB11 still needs the change in section 14 (hold `Busy`, `Move_Complete` and `At_*`
+from `ack_id` / `move_state`, not from the held bit) before the HMI indicators and FB19 can use a tap.
