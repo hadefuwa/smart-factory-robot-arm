@@ -664,7 +664,7 @@
     status:    { label: 'Status',              icon: 'monitor_heart', members: ['status'] },
     monitor:   { label: 'Monitor',             icon: 'show_chart',    members: ['monitor', 'graphs'] },
     setup:     { label: 'Setup',               icon: 'settings',     members: ['settings', 'dimensions', 'protection'] },
-    diag:      { label: 'Faults & Diagnostics', icon: 'bug_report',  members: ['faults', 'debug', 'commslog'] }
+    diag:      { label: 'Faults & Diagnostics', icon: 'bug_report',  members: ['faults', 'commslog'] }
   };
   var MODE_GROUPS = {                       // which groups each control mode shows, first one opens by default
     plc:     ['status', 'setup', 'diag'],

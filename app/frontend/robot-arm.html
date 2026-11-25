@@ -491,9 +491,6 @@
           <button class="ra-tab" data-tab="faults">
             <i class="material-icons" style="font-size:16px">warning</i> Faults
           </button>
-          <button class="ra-tab" data-tab="debug">
-            <i class="material-icons" style="font-size:16px">bug_report</i> Debug
-          </button>
           <button class="ra-tab" data-tab="commslog">
             <i class="material-icons" style="font-size:16px">manage_search</i> Comms Log
           </button>
@@ -1416,79 +1413,6 @@
             </div>
           </div>
 
-        </div>
-
-        <!-- ═══════════════════════════════════════════════════════ -->
-        <!-- TAB 7 — Debug                                           -->
-        <!-- ═══════════════════════════════════════════════════════ -->
-        <div class="ra-panel" id="tab-debug">
-          <div class="ctrl-row" style="margin-bottom:1rem">
-            <button class="ra-btn ra-btn-ghost ra-btn-sm" id="dbgEchoBtn">Test Bridge (Echo)</button>
-            <button class="ra-btn ra-btn-ghost ra-btn-sm" id="dbgPortInfoBtn">Show Serial Port Info</button>
-            <button class="ra-btn ra-btn-ghost ra-btn-sm" id="dbgLogsBtn">Show Recent Logs</button>
-            <button class="ra-btn ra-btn-warning ra-btn-sm" id="dbgDebugOnBtn">Debug ON</button>
-            <button class="ra-btn ra-btn-ghost ra-btn-sm" id="dbgDebugOffBtn">Debug OFF</button>
-            <button class="ra-btn ra-btn-danger ra-btn-sm" id="dbgClearBtn">Clear All Debug Boxes</button>
-          </div>
-
-          <div class="dbg-grid">
-
-            <div class="dbg-card">
-              <h5>Service Echo (Quick Health Check)</h5>
-              <p class="dbg-help">What it does: checks if the robot bridge service is alive and responding. Use this first when debug starts.</p>
-              <pre class="dbg-out" id="dbgEchoOut">—</pre>
-            </div>
-
-            <div class="dbg-card">
-              <h5>Port Info (Connection Details)</h5>
-              <p class="dbg-help">What it does: shows which serial port is used and how it is configured.</p>
-              <pre class="dbg-out" id="dbgPortOut">—</pre>
-            </div>
-
-            <div class="dbg-card">
-              <h5>Service Logs (Recent Errors/Events)</h5>
-              <p class="dbg-help">What it does: shows recent messages from the backend service. Check this when something fails.</p>
-              <pre class="dbg-out" id="dbgLogsOut" style="max-height:12rem">—</pre>
-            </div>
-
-            <div class="dbg-card">
-              <h5>Raw Ping (Is Servo ID Reachable?)</h5>
-              <p class="dbg-help">What it does: sends a low-level ping to one servo ID. Success means that servo can be reached on the bus.</p>
-              <div class="ctrl-row" style="margin-bottom:0.4rem">
-                <input class="ra-input" id="pingId" type="number" min="1" max="253" value="1" style="width:70px" placeholder="ID">
-                <button class="ra-btn ra-btn-ghost ra-btn-sm" id="dbgPingBtn">Ping This ID</button>
-              </div>
-              <pre class="dbg-out" id="dbgPingOut">—</pre>
-            </div>
-
-            <div class="dbg-card">
-              <h5>Read Register (Advanced Servo Data)</h5>
-              <p class="dbg-help">What it does: reads raw bytes from a servo register. Use only if you know the register address.</p>
-              <div class="ctrl-row" style="margin-bottom:0.4rem">
-                <input class="ra-input" id="regId" type="number" min="1" max="253" value="1" style="width:55px" placeholder="ID">
-                <input class="ra-input" id="regAddr" type="number" min="0" max="255" value="56" style="width:55px" placeholder="Addr">
-                <input class="ra-input" id="regLen" type="number" min="1" max="32" value="2" style="width:50px" placeholder="Len">
-                <button class="ra-btn ra-btn-ghost ra-btn-sm" id="dbgRegBtn">Read Register</button>
-              </div>
-              <pre class="dbg-out" id="dbgRegOut">—</pre>
-            </div>
-
-            <div class="dbg-card">
-              <h5>Scan Result (Detected Servo IDs)</h5>
-              <p class="dbg-help">What it does: shows IDs found by scan in Settings tab. If empty, check wiring, power, and baud settings.</p>
-              <pre class="dbg-out" id="dbgScanOut">—</pre>
-            </div>
-
-            <div class="dbg-card" style="grid-column:1/-1">
-              <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:0.4rem">
-                <h5 style="margin:0">Torque / Stall Event Log</h5>
-                <button class="ra-btn ra-btn-ghost ra-btn-sm" id="clearEventLogBtn">Clear</button>
-              </div>
-              <p class="dbg-help">Live record of every move, stall detection, and torque change. Helps diagnose unexpected torque drops.</p>
-              <pre class="dbg-out" id="eventLogOut" style="max-height:20rem;min-height:6rem">Waiting for events…</pre>
-            </div>
-
-          </div>
         </div>
 
         <!-- ═══════════════════════════════════════════════════════ -->
