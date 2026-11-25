@@ -601,3 +601,29 @@ PLC (needs a download), and FB19 with the flags now lasting about 2 s after DONE
   within the network is inferred from the layout; not seen running.
 - State 0 (reset) clears the station bits with no new command. With run-to-completion that no longer stops a move
   in flight; an E-stop still does (Pi safety blocker).
+
+## 15. Incident 2026-11-25 13:24 to 13:25: first FB19 cycle with the handshake on looped on Pickup, J3 overload
+
+**Seen (Pi event log, `events-2026-11-25.jsonl`):** from 13:24:29 the Pi accepted a Pickup command (cmd_id 67, 69, 71 ... 89, odd ids only,
+about every 5 s), each time planned a 3-waypoint route (lift to z 88, then down to the taught pickup), reported DONE, and was
+immediately given another. `gripper HOLD` fired once (13:24:35). Never a Pallet command. Owner: it picked up the cube and kept
+going back to the pickup point. At 13:25:32 (cmd_id 89) J3 overloaded (23 % load, peak 25.5 %): `FAILED reason 3`, path aborted, collision
+auto-restart 3 s later. Also at 13:23:55 four Home commands (63 to 66) within 2 s (a separate chatter, not looked into).
+
+**Cause (decoded from the exported FB19 ladder; the scan-order detail is inferred, not seen running):**
+- FB19 State 9 (NW10) SETs `Pickup_Position` every scan while State = 9 and `Begin_Robot_Arm` is TRUE. `Begin_Robot_Arm`
+  is only ever reset in State 0, so it stays TRUE.
+- When the gripper has closed, a later rung RESETs `Pickup_Position` and SETs `Pallet_Position`, but only while
+  `At_Pickup_Position` is TRUE.
+- With the handshake on, `At_Pickup_Position` comes from FB11 and drops as soon as the Pickup bit is reset (it needs the Pickup
+  command / the Pi's answer for it). In the old position-window design it stayed TRUE because the arm had not moved yet.
+- Next scan the level SET puts Pickup back; the reset rung no longer fires (flag gone); FB8 NW9 (mutual exclusion) lets Pickup
+  win over Pallet. Pallet is seen for about one scan only (the skipped even ids 68, 70 ...). So State 10 is never reached and the
+  arm goes up and down at the pickup point until something gives. The odd-only cmd_id pattern matches this.
+- Not the Pi's run-to-completion on its own: an old FB11 (flags only while the bit is held) has the same effect, and
+  `use_handshake` has been TRUE since 16 Nov. This was the first FB19 cycle with the handshake on (listed as untested in section 8).
+- My FB19 check earlier on 2026-11-25 ("no change needed") was wrong: it missed that NW10's level SET re-asserts Pickup.
+
+**Proposed fix (PLC, not made):** in FB19 State 9 (NW10), on the rung that resets `Pickup_Position` and sets `Pallet_Position`, also
+reset `Begin_Robot_Arm`. One extra coil. It stops the level SET from re-asserting Pickup after the hand-over. Needs a PLC download and
+a supervised FB19 test with the arm clear.
