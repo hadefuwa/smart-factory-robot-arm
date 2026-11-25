@@ -706,3 +706,6 @@ A new `cmd_id` with no command visible at all (no station bit, no Execute_Move) 
 
 ### Pallet cells now reach the robot, 2026-11-25 (compiled, NOT downloaded, NOT run)
 Cause of "the robot only goes to pallet home": nothing fed `Robot_Positions.Pallet_Cell`; FB9 wrote the cell into DB125's Position after the Pallet move had finished (and the Pi ignores it). FB9 rewritten to fill `Pallet_Cell` / `Pallet_Cell_Valid` as soon as the cube's type is known (State 8 sets it), from `Robot_Positions.Pallet_Home` (1, -165, 60). Row/column directions (+Y rows, +X columns, 20 mm) not yet checked on the real pallet.
+
+### FB9 restored, 2026-11-25
+The FB9 rewrite was undone at the owner's request (it was rewritten without asking first). FB9 is back to the original (re-exported and compiled). The pallet cell still does not reach the routing: `Pallet_Cell` / `Pallet_Cell_Valid` are not filled by anything. How to feed it is an open design question for the owner.
