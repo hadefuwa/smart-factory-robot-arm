@@ -720,7 +720,7 @@ def _plan_route(current, station: str, final):
     return out
 
 
-def _next_route_waypoint(cache: Dict[str, Any], x: Any, y: Any, z: Any):
+def _next_route_waypoint(cache: Dict[str, Any], x: Any, y: Any, z: Any, raw: bool = False):
     """Return the (x, y, z) the arm should move to next on the way to the PLC
     target. A route is planned once per target (and again if the arm has been
     moved away after finishing one), then each call advances past any
@@ -731,7 +731,7 @@ def _next_route_waypoint(cache: Dict[str, Any], x: Any, y: Any, z: Any):
     except (TypeError, ValueError):
         return x, y, z
     current = _current_arm_xyz(cache)
-    station = _classify_station(cache, final[0], final[1])
+    station = 'xyz' if raw else _classify_station(cache, final[0], final[1])
     key = (station,) + tuple(round(v) for v in final)
 
     route = plc_auto_backend_state.get('route')
@@ -741,7 +741,7 @@ def _next_route_waypoint(cache: Dict[str, Any], x: Any, y: Any, z: Any):
 
     done = route is not None and route['idx'] >= len(route['waypoints'])
     if route is None or route['key'] != key or (done and _dist3(current, route['waypoints'][-1]) > _arrival_tolerance_mm()):
-        wps = _plan_route(current, station, final)
+        wps = [final] if raw else _plan_route(current, station, final)
         route = {'key': key, 'waypoints': wps, 'idx': 0}
         plc_auto_backend_state['route'] = route
         log_event('auto_move', 'route_planned',
@@ -908,7 +908,8 @@ def _auto_move_gate_reason(cache: Dict[str, Any]) -> Any:
         return 'collision'
 
     cmd_active = (
-        bool(cache.get('db125_home_command', False))
+        bool(cache.get('hs_xyz_move', False))
+        or bool(cache.get('db125_home_command', False))
         or bool(cache.get('db125_pickup_command', False))
         or bool(cache.get('db125_pallet_command', False))
         or bool(cache.get('db125_quarantine_command', False))
@@ -1252,6 +1253,29 @@ def _hs_station_count(cache: Dict[str, Any]) -> int:
                              'db125_pallet_command', 'db125_quarantine_command') if cache.get(key))
 
 
+def _hs_is_xyz(cache: Dict[str, Any]) -> bool:
+    """True for a plain "go to this XYZ" command from the PLC: Execute_Move (DB125.DBX22.0) set and
+    no station bit. The Pi then drives straight to DB125 target X / Y / Z: no taught positions, no
+    lift or hop (the PLC's Robot_FC plans those). A station bit always wins over Execute_Move."""
+    return bool(cache.get('db125_execute_move')) and _hs_station_count(cache) == 0
+
+
+def _hs_command_count(cache: Dict[str, Any]) -> int:
+    """How many commands the PLC is asking for (must be exactly 1). An XYZ move to (0, 0, 0) is
+    counted as 0, so it fails as INVALID_TARGET instead of sending the arm to the origin."""
+    stations = _hs_station_count(cache)
+    if stations:
+        return stations
+    if _hs_is_xyz(cache):
+        try:
+            tgt = (float(cache.get('db125_target_x') or 0), float(cache.get('db125_target_y') or 0),
+                   float(cache.get('db125_target_z') or 0))
+        except (TypeError, ValueError):
+            return 0
+        return 0 if tgt == (0.0, 0.0, 0.0) else 1
+    return 0
+
+
 def _hs_blocker(cache: Dict[str, Any]) -> int:
     """fail_reason code for whatever currently stops the arm moving, or 0.
     Checked once per new command and every tick while a move runs."""
@@ -1496,7 +1520,7 @@ def _hold_arm_in_place() -> int:
     return held
 
 
-_HS_LATCH_KEYS = ('db125_home_command', 'db125_pickup_command', 'db125_pallet_command',
+_HS_LATCH_KEYS = ('db125_execute_move', 'db125_home_command', 'db125_pickup_command', 'db125_pallet_command',
                   'db125_quarantine_command', 'db125_target_x', 'db125_target_y', 'db125_target_z',
                   'db125_speed', 'pallet_home_x', 'pallet_home_y', 'pallet_home_z')
 
@@ -1518,11 +1542,12 @@ def _hs_update(cache: Dict[str, Any]) -> None:
     blocker = _hs_blocker(cache)
     cmd_id = cache.get('db125_hs_cmd_id') or 0
     was_moving = m.moving
-    result = m.on_cmd(cmd_id, _hs_station_count(cache), blocker, run_to_completion=_hs_run_to_completion())
+    result = m.on_cmd(cmd_id, _hs_command_count(cache), blocker, run_to_completion=_hs_run_to_completion())
     if result == 'accepted':
         # Remember what was asked for, so the move can finish even if the PLC drops the bit.
         plc_auto_backend_state['hs_latched'] = {
             k: cache.get(k) for k in _HS_LATCH_KEYS if k in cache}
+        plc_auto_backend_state['hs_latched']['hs_xyz_move'] = _hs_is_xyz(cache)
     elif result in ('idle', 'rejected'):
         plc_auto_backend_state['hs_latched'] = None
     if was_moving and result in ('idle', 'accepted', 'rejected'):
@@ -1707,10 +1732,12 @@ def plc_auto_backend_tick():
 
     # Run to completion: plan the move from what the PLC asked for when it was accepted, not from
     # the live station bits and target, which may already be gone (momentary HMI button).
-    if hs_active and _hs_run_to_completion():
-        latched = plc_auto_backend_state.get('hs_latched')
-        if latched:
-            cache = {**cache, **latched}
+    if hs_active:
+        cache = {**cache, 'hs_xyz_move': _hs_is_xyz(cache)}
+        if _hs_run_to_completion():
+            latched = plc_auto_backend_state.get('hs_latched')
+            if latched:
+                cache = {**cache, **latched}
 
     # Handshake Home is a joint-space move to 0 deg on every joint, not an XYZ route.
     if hs_active and _hs_single_station(cache) == 'home' and _hs_joint_home_cfg()[0]:
@@ -1744,7 +1771,7 @@ def plc_auto_backend_tick():
     # Obstacle avoidance: lift clear of the current station, hop via home, come
     # in from the target's "above" point and go down. One waypoint per tick; the
     # next tick advances once the arm has reached it. See _plan_route.
-    x, y, z = _next_route_waypoint(cache, x_final, y_final, z_final)
+    x, y, z = _next_route_waypoint(cache, x_final, y_final, z_final, raw=bool(hs_active and cache.get('hs_xyz_move')))
     via_home = (x, y, z) != (x_final, y_final, z_final)
 
     if hs_active:

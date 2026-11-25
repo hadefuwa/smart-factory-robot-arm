@@ -662,3 +662,8 @@ local .xml file, because FB19's export is 250 KB and cannot be passed as text. F
 that way. Every Set / Reset of the robot station command bits is gone (verified by re-export: no remaining access to `Robot_DB.IO.Commands.*_Position`).
 FB19 now asks through `Robot_Request.Seq_*`; details in `Software/PLC Programming/FB19 - Sequence.md`. The `IN7` Home condition in State 10 was left alone on purpose.
 Not changed (not asked): the grip timing (the arm still leaves 20 ms after the gripper starts closing). **Not verified on a PLC.**
+
+## 17. Pi: plain XYZ move mode (2026-11-25; offline-tested, 126 tests; inert until the PLC uses it)
+Direction (owner): the PLC owns the positions and all "above" / via-Home routing (in Robot_FC); FB19 only asks for stations; the Pi just executes XYZ.
+Pi side, built first: in handshake mode a command with `Execute_Move` (DB125.DBX22.0) set and **no station bit** is a plain XYZ move. The Pi drives straight to DB125 target X / Y / Z: one waypoint, no taught positions, no lift or hop. A station bit still wins over Execute_Move; an XYZ move to (0, 0, 0) fails as INVALID_TARGET; an unreachable target fails as INVALID_TARGET via the IK check (FB11 Fault 13); legacy mode ignores Execute_Move; it runs to completion like any accepted command. Joint-zero Home is unchanged.
+Still to do: FB11 must give each XYZ move its own cmd_id (code for Execute_Move with no station bit); then the PLC route block, a positions data block (via-Home switch default OFF, one Clearance_Z for now), and a supervised test.

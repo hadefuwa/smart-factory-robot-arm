@@ -205,6 +205,59 @@ class TickTests(unittest.TestCase):
         snap = self.command(7, 'pickup')
         self.assertEqual(snap['fail_reason'], hs.FAIL_STALLED)
 
+    # ---- plain XYZ move: Execute_Move with no station bit goes straight to the PLC's XYZ ----
+    def xyz_command(self, cmd_id, x=150, y=40, z=200):
+        for s in STATIONS:
+            self.cache[f'db125_{s}_command'] = False
+        self.cache.update(db125_execute_move=True, db125_target_x=x, db125_target_y=y, db125_target_z=z)
+        return self.tick(db125_hs_cmd_id=cmd_id)
+
+    def test_xyz_command_goes_straight_to_the_plc_xyz_with_no_route(self):
+        self.first_look()
+        snap = self.xyz_command(1)
+        self.assertEqual((snap['ack_id'], snap['move_state']), (1, hs.MOVE_MOVING))
+        self.assertEqual(app.plc_auto_backend_state['route']['waypoints'], [(150.0, 40.0, 200.0)])
+        self.assertEqual(tuple(self.ik.call_args[0][:3]), (150.0, 40.0, 200.0))
+
+    def test_xyz_command_to_the_origin_is_rejected_as_invalid_target(self):
+        self.first_look()
+        snap = self.xyz_command(1, 0, 0, 0)
+        self.assertEqual((snap['move_state'], snap['fail_reason']), (hs.MOVE_FAILED, hs.FAIL_INVALID_TARGET))
+        self.assertFalse(self.ik.called)
+
+    def test_a_station_bit_wins_over_execute_move(self):
+        self.first_look()
+        self.cache['db125_execute_move'] = True
+        self.command(1, 'pickup')
+        t = app._taught_point('pickup')
+        self.assertEqual(app.plc_auto_backend_state['route']['waypoints'][-1], (t['x'], t['y'], t['z']))
+
+    def test_xyz_move_finishes_even_if_execute_move_drops(self):
+        self.rtc()
+        self.first_look()
+        self.xyz_command(1)
+        self.cache['db125_execute_move'] = False
+        self.cache.update(db125_target_x=0, db125_target_y=0, db125_target_z=0)
+        snap = self.tick(db125_hs_cmd_id=0)
+        self.assertEqual((snap['ack_id'], snap['move_state']), (1, hs.MOVE_MOVING))
+        self.assertEqual(app.plc_auto_backend_state['route']['waypoints'], [(150.0, 40.0, 200.0)])
+
+    def test_execute_move_alone_is_ignored_in_legacy_mode(self):
+        self.cache['db125_hs_use_handshake'] = False
+        self.cache.update(db125_execute_move=True, db125_target_x=150, db125_target_y=40, db125_target_z=200)
+        app.plc_auto_backend_tick()
+        self.assertFalse(self.ik.called)
+
+    def test_two_xyz_moves_in_a_row_each_get_their_own_job_number(self):
+        self.first_look()
+        self.xyz_command(1)
+        app.plc_handshake_machine.complete()
+        self.cache['db125_execute_move'] = False
+        self.tick(db125_hs_cmd_id=0)                        # PLC clears the command between moves
+        snap = self.xyz_command(2, 90, -137, 88)
+        self.assertEqual((snap['ack_id'], snap['move_state']), (2, hs.MOVE_MOVING))
+        self.assertEqual(app.plc_auto_backend_state['route']['waypoints'], [(90.0, -137.0, 88.0)])
+
     # ---- bridge busy / invalid target (2026-11-25, Fault 13 raised by a busy bridge) ----
     BUSY = {'type': 'error', 'message': 'A linear path is already running. Abort it first.'}
 
