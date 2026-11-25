@@ -688,3 +688,6 @@ J6 from the Pi's taught points (pickup 55.0, pallet 87.0, inspection -0.8) are i
 
 ## 19. PLC auto means XYZ only (2026-11-25; Pi side deployed, inert until the PLC sets the bit)
 Owner: when PLC auto is on, the Pi must do nothing but execute XYZ commands. New DB125 flag `Handshake.plc_routing` (byte 52.0, written by the PLC from `Robot_Positions.Use_PLC_Routing` AND `use_handshake`). While it is TRUE the Pi refuses Pickup / Pallet / Quarantine station commands (FAILED, INVALID_TARGET, logged "the Pi only executes XYZ") and never uses its taught positions, approach points or routes; it still executes plain XYZ moves (Execute_Move with no station bit) and the joint-zero Home. Config `robot_arm.handshake_xyz_only` (default false) forces the same without the PLC bit. With the bit FALSE (today) nothing changes. The Pi now reads DB125.HS as 22 bytes (32..53). 135 tests pass.
+
+### XYZ-only flag, PLC side (2026-11-25, compiled, NOT saved or downloaded, NOT run)
+`Robot_Housekeeping` writes `Handshake.reserved[2]` = 1 while `Use_PLC_Routing` AND `use_handshake`; the deployed Pi (e5f9ee4) then refuses station commands. The earlier write failures were TIA being busy; the retry went through.
