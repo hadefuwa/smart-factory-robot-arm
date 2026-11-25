@@ -667,3 +667,9 @@ Not changed (not asked): the grip timing (the arm still leaves 20 ms after the g
 Direction (owner): the PLC owns the positions and all "above" / via-Home routing (in Robot_FC); FB19 only asks for stations; the Pi just executes XYZ.
 Pi side, built first: in handshake mode a command with `Execute_Move` (DB125.DBX22.0) set and **no station bit** is a plain XYZ move. The Pi drives straight to DB125 target X / Y / Z: one waypoint, no taught positions, no lift or hop. A station bit still wins over Execute_Move; an XYZ move to (0, 0, 0) fails as INVALID_TARGET; an unreachable target fails as INVALID_TARGET via the IK check (FB11 Fault 13); legacy mode ignores Execute_Move; it runs to completion like any accepted command. Joint-zero Home is unchanged.
 Still to do: FB11 must give each XYZ move its own cmd_id (code for Execute_Move with no station bit); then the PLC route block, a positions data block (via-Home switch default OFF, one Clearance_Z for now), and a supervised test.
+
+### PLC routing built, 2026-11-25 (PLC offline, compiled, NOT saved or downloaded, NOT run)
+New `Robot_Positions` (DB10), `Robot_Route` (FB12, SCL), FB8 routing networks R1–R7, FB11 code 5, `Robot_Housekeeping` waypoint copy. Off by default
+(`Use_PLC_Routing` FALSE). Via-Home is a separate switch (default off); one `Clearance_Z` (40 mm) for now. Details: `Software/PLC Programming/FB8 - Robot_FC.md`.
+The first DB attempt via `create_block` silently dropped members that had start values or structs; the DB was rebuilt from XML and re-exported to confirm every start value.
+Next: owner downloads, sets the switch, supervised station-by-station test; FB9 / FB19 pallet-cell step; HMI.
