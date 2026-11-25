@@ -1494,6 +1494,20 @@ def _hold_arm_in_place() -> int:
     return held
 
 
+_HS_LATCH_KEYS = ('db125_home_command', 'db125_pickup_command', 'db125_pallet_command',
+                  'db125_quarantine_command', 'db125_target_x', 'db125_target_y', 'db125_target_z',
+                  'db125_speed', 'pallet_home_x', 'pallet_home_y', 'pallet_home_z')
+
+
+def _hs_run_to_completion() -> bool:
+    """config robot_arm.handshake_run_to_completion (default true): an accepted command is finished
+    even if the PLC drops the station bit / cmd_id to 0 (e.g. a momentary HMI button)."""
+    try:
+        return bool((load_config().get('robot_arm') or {}).get('handshake_run_to_completion', True))
+    except (TypeError, ValueError):
+        return True
+
+
 def _hs_update(cache: Dict[str, Any]) -> None:
     """Feed the PLC's cmd_id to the handshake machine (handshake mode only).
     Bookkeeping and logging only: it never moves the arm, and the caller keeps
@@ -1502,7 +1516,13 @@ def _hs_update(cache: Dict[str, Any]) -> None:
     blocker = _hs_blocker(cache)
     cmd_id = cache.get('db125_hs_cmd_id') or 0
     was_moving = m.moving
-    result = m.on_cmd(cmd_id, _hs_station_count(cache), blocker)
+    result = m.on_cmd(cmd_id, _hs_station_count(cache), blocker, run_to_completion=_hs_run_to_completion())
+    if result == 'accepted':
+        # Remember what was asked for, so the move can finish even if the PLC drops the bit.
+        plc_auto_backend_state['hs_latched'] = {
+            k: cache.get(k) for k in _HS_LATCH_KEYS if k in cache}
+    elif result in ('idle', 'rejected'):
+        plc_auto_backend_state['hs_latched'] = None
     if was_moving and result in ('idle', 'accepted', 'rejected'):
         # The PLC cleared or replaced the command while a move was running: stop the path in
         # flight (for 'accepted' this must happen BEFORE the new move is sent).
@@ -1682,6 +1702,13 @@ def plc_auto_backend_tick():
     # after a failure and a held station bit never restarts a finished move.
     if hs_active and not plc_handshake_machine.moving:
         return
+
+    # Run to completion: plan the move from what the PLC asked for when it was accepted, not from
+    # the live station bits and target, which may already be gone (momentary HMI button).
+    if hs_active and _hs_run_to_completion():
+        latched = plc_auto_backend_state.get('hs_latched')
+        if latched:
+            cache = {**cache, **latched}
 
     # Handshake Home is a joint-space move to 0 deg on every joint, not an XYZ route.
     if hs_active and _hs_single_station(cache) == 'home' and _hs_joint_home_cfg()[0]:

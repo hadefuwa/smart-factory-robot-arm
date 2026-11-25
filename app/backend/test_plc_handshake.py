@@ -269,6 +269,34 @@ class MachineTests(unittest.TestCase):
         self.assertFalse(m.fail(hs.FAIL_TIMEOUT))     # already DONE: stays DONE
         self.assertEqual(m.state, hs.MOVE_DONE)
 
+    def test_run_to_completion_ignores_cmd_zero_while_moving(self):
+        m = self.armed()
+        m.on_cmd(5, 1, run_to_completion=True, now=0.0)
+        self.assertEqual(m.on_cmd(0, 0, run_to_completion=True, now=0.1), 'active')
+        self.assertEqual((m.ack_id, m.state), (5, hs.MOVE_MOVING))
+
+    def test_run_to_completion_holds_done_then_goes_idle(self):
+        m = self.armed()
+        m.on_cmd(5, 1, run_to_completion=True, now=0.0)
+        m.complete()
+        self.assertEqual(m.on_cmd(0, 0, run_to_completion=True, now=1.0), 'latched')
+        self.assertEqual(m.on_cmd(0, 0, run_to_completion=True, now=1.0 + hs.DONE_HOLD_S - 0.1), 'latched')
+        self.assertEqual(m.on_cmd(0, 0, run_to_completion=True, now=1.0 + hs.DONE_HOLD_S + 0.1), 'idle')
+        self.assertEqual(m.snapshot()['ack_id'], 0)
+
+    def test_run_to_completion_off_still_resets_on_cmd_zero(self):
+        m = self.armed()
+        m.on_cmd(5, 1)
+        self.assertEqual(m.on_cmd(0, 0), 'idle')
+        self.assertEqual(m.state, hs.MOVE_IDLE)
+
+    def test_run_to_completion_new_id_supersedes_while_moving(self):
+        m = self.armed()
+        m.on_cmd(5, 1, run_to_completion=True, now=0.0)
+        m.on_cmd(0, 0, run_to_completion=True, now=0.1)
+        self.assertEqual(m.on_cmd(6, 1, run_to_completion=True, now=0.2), 'accepted')
+        self.assertEqual(m.ack_id, 6)
+
     def test_fail_with_zero_reason_still_reports_a_reason(self):
         m = self.armed()
         m.on_cmd(5, 1)

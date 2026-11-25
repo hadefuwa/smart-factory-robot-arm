@@ -526,3 +526,35 @@ when it is 1; the pneumatic head is off at 0 and suction on at 1; both fire the 
   events `gripper HOLD` then `gripper RELEASE`, `Plunger_Active` followed (the owner confirmed the gripper moved).
 - **Not yet tested:** the pneumatic (vacuum) head, because it is not fitted. Its path is unit-tested only.
 - **Open:** the gripper's live calibration (0 / 180) is the full servo travel; check it is what the gripper needs.
+
+## 14. Run to completion: a momentary HMI button no longer cancels a move (2026-11-25)
+
+**Problem (owner, 2026-11-25).** The HMI Home / Pickup / Pallet / Quarantine buttons write
+`"Robot_DB".IO.Commands.<Station>_Position` as momentary bits. The arm only moved while the button was
+held: releasing it dropped `cmd_id` to 0, which the Pi treated as an abort (sections 3, 11). The owner's
+rule: once the Pi has received a move command from the PLC it must fulfil it.
+(Read from the PLC: FB8 NW2 only copies the station's XYZ to `Commands.Position` while the bit is held and
+Safety_OK is TRUE; it never writes the bit. The documentation for FB8 NW9 says "resets the command bits
+after use", but section 12 decoded it from the live PLC as mutual exclusion only; not re-checked.)
+
+**Pi change (this section; offline-tested, 115 tests pass on the Pi; see deploy note below).**
+- `plc_handshake.HandshakeMachine.on_cmd(..., run_to_completion=...)`: while MOVING, `cmd_id` 0 is ignored.
+  After DONE or FAILED with `cmd_id` 0 the result stays visible for `DONE_HOLD_S` (2 s), then the machine
+  goes IDLE (`ack_id` 0).
+- `app.py`: on accepting a command the Pi snapshots the station bits, target XYZ, speed and pallet home
+  (`hs_latched`); the motion code plans from that snapshot, so the route, the taught-station lookup and the
+  joint-zero Home do not depend on the bit still being set.
+- Unchanged: a different `cmd_id` supersedes the running move (arm held in place first); E-stop / safety,
+  collision, bridge and override blockers still fail the move; a stale `cmd_id` at boot is still ignored.
+- Config kill switch `robot_arm.handshake_run_to_completion` (default true). False restores the old
+  abort-on-release behaviour.
+- **Lost by design:** clearing the bit is no longer an abort. A move is stopped by E-stop, Robot_Enable off,
+  a new command, or the config switch. FB19's E-stop reset and 60 s watchdog no longer stop a move that was
+  already accepted (moves take about 2 to 11 s).
+
+**PLC changes still needed (not made; for owner approval):** FB11 only holds `Move_Complete` / `Busy` /
+`At_*` while the command bit is held, so after a tap they never show. FB11 must hold them while
+`ack_id <> 0`, not while the bit is held. See the instructions given to the owner on 2026-11-25.
+
+**Not yet tested on hardware:** a tapped HMI button moving the arm to DONE. Needs the arm clear and the owner
+present.

@@ -37,6 +37,7 @@ STATUS_LEN = 12                # bytes 34..45 (ack_id .. if_version)
 
 HEARTBEAT_INTERVAL_S = 0.5
 HEARTBEAT_MAX = 32767
+DONE_HOLD_S = 2.0              # run-to-completion: how long DONE / FAILED stays visible after cmd_id drops to 0
 
 MOVE_IDLE = 0
 MOVE_MOVING = 1
@@ -142,22 +143,41 @@ class HandshakeMachine:
         self.speed_used = 0
         self._first_look = True
         self._ignore_id = None
+        self._zero_since = None
 
     def snapshot(self) -> Dict[str, int]:
         return {'ack_id': self.ack_id, 'move_state': self.state,
                 'fail_reason': self.reason, 'speed_used': self.speed_used}
 
-    def on_cmd(self, cmd_id: int, station_bits: int, blocker: int = FAIL_NONE) -> str:
+    def on_cmd(self, cmd_id: int, station_bits: int, blocker: int = FAIL_NONE,
+               run_to_completion: bool = False, now: Optional[float] = None) -> str:
         """Process the PLC's current command. Returns one of:
         'idle' (cmd_id 0, reset), 'ignored' (stale id), 'active' (moving the known id),
         'latched' (known id already DONE / FAILED), 'accepted' (new id, move may start),
-        'rejected' (new id, failed at once; see .reason)."""
+        'rejected' (new id, failed at once; see .reason).
+
+        run_to_completion: an accepted command is finished even if the PLC drops cmd_id to 0
+        (e.g. a momentary HMI button). While MOVING, cmd_id 0 is ignored. After DONE / FAILED
+        the result stays visible for DONE_HOLD_S with cmd_id 0, then the machine goes IDLE.
+        A different (new) cmd_id still supersedes the running move."""
         cmd_id = int(cmd_id or 0)
+        if now is None:
+            now = time.monotonic()
         if cmd_id == 0:
+            if run_to_completion and self.ack_id and not self._first_look:
+                if self.state == MOVE_MOVING:
+                    return 'active'
+                if self.state in (MOVE_DONE, MOVE_FAILED):
+                    if self._zero_since is None:
+                        self._zero_since = now
+                    if now - self._zero_since < DONE_HOLD_S:
+                        return 'latched'
             self.ack_id, self.state, self.reason, self.speed_used = 0, MOVE_IDLE, FAIL_NONE, 0
             self._first_look = False
             self._ignore_id = None
+            self._zero_since = None
             return 'idle'
+        self._zero_since = None
         if self._first_look:
             self._first_look = False
             self._ignore_id = cmd_id

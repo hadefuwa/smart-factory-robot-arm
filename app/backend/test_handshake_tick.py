@@ -52,6 +52,11 @@ class TickTests(unittest.TestCase):
             'last_status': {'joints': [{'joint': 1, 'available': True, 'angleDegrees': 0.0}],
                             'currentXYZ': {'x': 300.0, 'y': 300.0, 'z': 100.0}}})
         app.plc_manual_override_state['until'] = 0.0
+        app.plc_auto_backend_state['hs_latched'] = None
+        # The older tests cover the original behaviour (clearing the bit aborts); the
+        # run-to-completion tests call self.rtc() to switch the flag on.
+        CFG['robot_arm']['handshake_run_to_completion'] = False
+        self.addCleanup(CFG['robot_arm'].pop, 'handshake_run_to_completion', None)
         self.cache = make_cache()
         self.ik = mock.MagicMock(return_value={'type': 'moving'})
         self.torque_off = mock.MagicMock()
@@ -424,6 +429,68 @@ class TickTests(unittest.TestCase):
         t = app._taught_point('pickup')
         self.assertEqual(wps[-1], (t['x'], t['y'], t['z']))
         self.assertNotEqual(wps[-1], (206, 4, 237))
+
+    # ---- run to completion: a momentary HMI button must not cancel an accepted move ----
+    def rtc(self):
+        CFG['robot_arm']['handshake_run_to_completion'] = True
+
+    def test_rtc_dropping_the_bit_mid_move_keeps_moving_to_the_taught_station(self):
+        self.rtc()
+        self.first_look()
+        self.command(1, 'pickup')
+        self.abort.reset_mock()
+        self.command(0)                                    # bit released
+        self.cache.update(db125_target_x=0, db125_target_y=0, db125_target_z=0)   # FB8 stops loading XYZ
+        snap = self.tick()
+        self.assertEqual((snap['ack_id'], snap['move_state']), (1, hs.MOVE_MOVING))
+        self.assertFalse(self.abort.called)
+        t = app._taught_point('pickup')
+        self.assertEqual(app.plc_auto_backend_state['route']['waypoints'][-1], (t['x'], t['y'], t['z']))
+
+    def test_rtc_done_stays_visible_then_goes_idle(self):
+        self.rtc()
+        self.first_look()
+        self.command(1, 'pickup')
+        app.plc_handshake_machine.complete()
+        snap = self.command(0)
+        self.assertEqual((snap['ack_id'], snap['move_state']), (1, hs.MOVE_DONE))
+        app.plc_handshake_machine._zero_since -= hs.DONE_HOLD_S + 1
+        snap = self.tick()
+        self.assertEqual((snap['ack_id'], snap['move_state']), (0, hs.MOVE_IDLE))
+        self.assertFalse(self.abort.called)
+
+    def test_rtc_a_new_command_still_supersedes_the_running_move(self):
+        self.rtc()
+        self.first_look()
+        self.command(1, 'pickup')
+        self.command(0)
+        self.events.clear()
+        snap = self.command(2, 'pallet')
+        self.assertEqual((snap['ack_id'], snap['move_state']), (2, hs.MOVE_MOVING))
+        self.assertEqual(self.events[:2], ['abort', 'move'])
+
+    def test_rtc_estop_still_stops_a_released_move(self):
+        self.rtc()
+        self.first_look()
+        self.command(1, 'pickup')
+        self.command(0)
+        snap = self.tick(system_safety_ok=False)
+        self.assertEqual((snap['move_state'], snap['fail_reason']), (hs.MOVE_FAILED, hs.FAIL_SAFETY))
+        self.assertTrue(self.torque_off.called)
+
+    def test_rtc_a_stale_id_at_startup_is_still_ignored(self):
+        self.rtc()
+        snap = self.command(7, 'pickup')
+        self.assertEqual(snap['ack_id'], 0)
+        self.assertFalse(self.ik.called)
+
+    def test_rtc_a_released_home_still_finishes_as_joint_zero_home(self):
+        self.rtc()
+        sent = self.start_joint_home()
+        self.command(0)                                    # button released straight away
+        self.assertEqual(app.plc_handshake_machine.state, hs.MOVE_MOVING)
+        self.assertFalse(self.abort.called)
+        self.assertIsNotNone(app.plc_auto_backend_state['joint_home'])
 
     # ---- hold in place after an abort ----
     def bridge(self, joints=None, collision=None, move_reply=None):
