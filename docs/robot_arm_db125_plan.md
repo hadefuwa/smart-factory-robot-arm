@@ -577,3 +577,10 @@ tap was not repeated in this run (it is unit-tested, and was live-tested earlier
 Seen in the same capture: `Status.Busy` (byte 0 bit 1) was TRUE only while the bit was held and dropped on
 release, as predicted. So FB11 still needs the change in section 14 (hold `Busy`, `Move_Complete` and `At_*`
 from `ack_id` / `move_state`, not from the held bit) before the HMI indicators and FB19 can use a tap.
+
+### PLC side done, 2026-11-25 (owner approved; PLC offline; not saved or downloaded)
+FB11 rewritten with the TIA MCP (`write_block_scl`): flags follow the Pi's `ack_id` / `move_state` and a
+remembered `active_station`, and failures after a tap raise Fault 13 / 21. Compiled with 0 errors and 0
+warnings (block and whole device). Details and backups: `Software/PLC Programming/FB11 - Robot_Handshake.md`.
+Verified: it compiles, and an export shows the new static `active_station`. **Not verified:** behaviour on the
+PLC (needs a download), and FB19 with the flags now lasting about 2 s after DONE.
