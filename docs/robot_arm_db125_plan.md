@@ -679,3 +679,6 @@ The route option "via Home" runs the Pi's joint-zero Home as a step (lift, Home,
 
 ## 18. Toolhead rotation for XYZ moves (2026-11-25; Pi side deployed, PLC side to follow)
 The PLC sets one standard variable, `Handshake.tool_rotation` (DB125 byte 50, Int degrees, taken from the `reserved` bytes; DB stays 64 bytes). In plain XYZ move mode the Pi turns the toolhead (J6, the same joint for gripper or suction head) to that angle along the path (limited to +/-170). Station moves and Home are unchanged (Home still sends J6 to 0). The Pi now reads DB125.HS as 20 bytes (32..51).
+
+### Toolhead rotation, PLC side (2026-11-25, compiled, NOT saved or downloaded, NOT run)
+`Robot_Positions.Tool_Rotation` + `Robot_Housekeeping` writing DB125 bytes 50-51 (`Handshake.reserved[0..1]`). Compiles with 0 errors. Default 0, so with routing on J6 turns to 0 on each XYZ move until the value is changed.
