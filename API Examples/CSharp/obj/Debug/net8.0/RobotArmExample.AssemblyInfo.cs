@@ -13,7 +13,7 @@ using System.Reflection;
 [assembly: System.Reflection.AssemblyCompanyAttribute("RobotArmExample")]
 [assembly: System.Reflection.AssemblyConfigurationAttribute("Debug")]
 [assembly: System.Reflection.AssemblyFileVersionAttribute("1.0.0.0")]
-[assembly: System.Reflection.AssemblyInformationalVersionAttribute("1.0.0+4737429cc612345f9187a53baa48a5dc9aad7ecc")]
+[assembly: System.Reflection.AssemblyInformationalVersionAttribute("1.0.0+06d8dcaf487b196f11942483964a77a09c6e70fd")]
 [assembly: System.Reflection.AssemblyProductAttribute("RobotArmExample")]
 [assembly: System.Reflection.AssemblyTitleAttribute("RobotArmExample")]
 [assembly: System.Reflection.AssemblyVersionAttribute("1.0.0.0")]

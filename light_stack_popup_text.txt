@@ -1,0 +1,27 @@
+WHAT EACH BOX DOES
+Control 1 (mode) =  0 Off, 1 Segment, 2 Level, 3 Runlight
+Control 2 (number of segments) = 1 to 4
+Buzzer = 0 silent, 21 steady beep, 37 pulsing beep
+Strobe = 0 off, 16 single flash, 32 double, 48 triple
+Bytes 4 to 11 = the colours and animations (see below)
+
+SEGMENT MODE (Control 1 = 1)
+Bytes work in pairs, one pair per segment: animation first, then colour.
+Seg 1 = Bytes 4, 5     Seg 2 = Bytes 6, 7
+Seg 3 = Bytes 8, 9     Seg 4 = Bytes 10, 11
+
+Animation: 0 steady, 1 blink
+
+COLOURS
+1 Red, 2 Green, 3 Yellow, 4 Blue, 5 Magenta, 6 Cyan, 7 White, 8 Amber
+
+LEVEL MODE (Control 1 = 2)
+Control 2: 0 fills from the bottom, 1 fills from the top
+Bytes 4, 5: how full (leave Byte 4 at 0 and change Byte 5)
+Byte 6: colour of the empty part
+Bytes 7 to 10: colour of segments 1 to 4 when filled
+
+RUNLIGHT MODE (Control 1 = 3)
+Byte 4: speed (0 slow, 64 medium)
+Byte 5: colour of the running light
+Byte 6: how many lights run (1 to 3)
