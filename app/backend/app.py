@@ -1563,6 +1563,18 @@ def _hs_run_to_completion() -> bool:
         return True
 
 
+def _hs_now() -> float:
+    return time.monotonic()
+
+
+def _hs_reject_grace_s() -> float:
+    """config robot_arm.handshake_reject_grace_s (default 0.6 s, 0 to 5)."""
+    try:
+        return max(0.0, min(5.0, float((load_config().get('robot_arm') or {}).get('handshake_reject_grace_s', 0.6))))
+    except (TypeError, ValueError):
+        return 0.6
+
+
 def _hs_update(cache: Dict[str, Any]) -> None:
     """Feed the PLC's cmd_id to the handshake machine (handshake mode only).
     Bookkeeping and logging only: it never moves the arm, and the caller keeps
@@ -1570,6 +1582,21 @@ def _hs_update(cache: Dict[str, Any]) -> None:
     m = plc_handshake_machine
     blocker = _hs_blocker(cache)
     cmd_id = cache.get('db125_hs_cmd_id') or 0
+    # A new job number with NO command visible at all (no station bit, no Execute_Move) can be one odd read
+    # taken in the middle of a PLC scan (2026-11-25: Execute_Move seen FALSE for an instant). Wait a short
+    # grace before treating it as an invalid command; a real command shows up in the next reads.
+    if cmd_id and cmd_id != m.ack_id and not cache.get('db125_execute_move') and _hs_station_count(cache) == 0:
+        sus = plc_auto_backend_state.get('hs_suspect')
+        now = _hs_now()
+        if not sus or sus.get('cmd_id') != cmd_id:
+            plc_auto_backend_state['hs_suspect'] = {'cmd_id': cmd_id, 'since': now}
+            log_event('handshake', 'empty_read', f'cmd_id {cmd_id} seen with no command; waiting before rejecting',
+                      severity=SEVERITY_INFO, cmd_id=cmd_id)
+            return
+        if now - float(sus.get('since') or now) < _hs_reject_grace_s():
+            return
+    else:
+        plc_auto_backend_state['hs_suspect'] = None
     was_moving = m.moving
     result = m.on_cmd(cmd_id, _hs_command_count(cache), blocker, run_to_completion=_hs_run_to_completion())
     if result == 'accepted':

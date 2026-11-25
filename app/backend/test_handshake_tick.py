@@ -284,6 +284,48 @@ class TickTests(unittest.TestCase):
         snap = self.command(1, 'pickup')
         self.assertEqual((snap['move_state'], snap['fail_reason']), (hs.MOVE_MOVING, 0))
 
+    # ---- one odd read (new job number, no command visible) must not reject a move ----
+    def test_a_one_read_dip_in_execute_move_does_not_reject_the_move(self):
+        clock = [100.0]
+        with mock.patch.object(app, '_hs_now', lambda: clock[0]):
+            self.first_look()
+            for s_ in STATIONS:
+                self.cache[f'db125_{s_}_command'] = False
+            self.cache.update(db125_execute_move=False, db125_target_x=150, db125_target_y=40, db125_target_z=200)
+            snap = self.tick(db125_hs_cmd_id=7)                  # the odd read: new id, nothing visible
+            self.assertEqual((snap['ack_id'], snap['move_state']), (0, hs.MOVE_IDLE))
+            clock[0] += 0.1
+            self.cache['db125_execute_move'] = True               # the next read shows the real command
+            snap = self.tick(db125_hs_cmd_id=7)
+            self.assertEqual((snap['ack_id'], snap['move_state']), (7, hs.MOVE_MOVING))
+            self.assertEqual(app.plc_auto_backend_state['route']['waypoints'], [(150.0, 40.0, 200.0)])
+
+    def test_a_new_job_number_that_stays_empty_is_rejected_after_the_grace(self):
+        clock = [100.0]
+        with mock.patch.object(app, '_hs_now', lambda: clock[0]):
+            self.first_look()
+            for s_ in STATIONS:
+                self.cache[f'db125_{s_}_command'] = False
+            self.cache['db125_execute_move'] = False
+            self.tick(db125_hs_cmd_id=7)
+            clock[0] += 0.3
+            snap = self.tick(db125_hs_cmd_id=7)
+            self.assertEqual(snap['move_state'], hs.MOVE_IDLE)     # still waiting
+            clock[0] += 0.5
+            snap = self.tick(db125_hs_cmd_id=7)
+            self.assertEqual((snap['move_state'], snap['fail_reason']), (hs.MOVE_FAILED, hs.FAIL_INVALID_TARGET))
+
+    def test_the_odd_read_does_not_cancel_a_move_in_progress(self):
+        clock = [100.0]
+        with mock.patch.object(app, '_hs_now', lambda: clock[0]):
+            self.first_look()
+            self.command(1, 'pickup')
+            self.abort.reset_mock()
+            self.cache['db125_pickup_command'] = False
+            self.tick(db125_hs_cmd_id=2)                           # odd empty read with a new id
+            self.assertFalse(self.abort.called)
+            self.assertEqual(app.plc_handshake_machine.snapshot()['ack_id'], 1)
+
     def test_xyz_command_to_the_origin_is_rejected_as_invalid_target(self):
         self.first_look()
         snap = self.xyz_command(1, 0, 0, 0)
