@@ -655,3 +655,10 @@ FB19 and the HMI buttons are the owner's to change (they still write the command
 
 ### FB8 trimmed to 26 networks, 2026-11-25
 The nine XYZ-loading networks and the four "remember last scan" networks are replaced by one network that calls a small SCL FC, `Robot_Housekeeping` (FC2). Compiles (block and device) with 0 errors; not saved or downloaded.
+
+### FB19 converted to requests, 2026-11-25 (PLC offline, compiled, NOT saved or downloaded)
+Tool change first: the TIA tool server (`C:\Users\HamedA\Documents\tia-portal-mcp`, commit `960268a` there) now lets `import_block_xml` take a `path` to a
+local .xml file, because FB19's export is 250 KB and cannot be passed as text. FB19 was patched with a script from the live export and imported
+that way. Every Set / Reset of the robot station command bits is gone (verified by re-export: no remaining access to `Robot_DB.IO.Commands.*_Position`).
+FB19 now asks through `Robot_Request.Seq_*`; details in `Software/PLC Programming/FB19 - Sequence.md`. The `IN7` Home condition in State 10 was left alone on purpose.
+Not changed (not asked): the grip timing (the arm still leaves 20 ms after the gripper starts closing). **Not verified on a PLC.**
