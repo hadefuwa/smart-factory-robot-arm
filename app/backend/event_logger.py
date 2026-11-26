@@ -46,6 +46,7 @@ CATEGORIES = {
     'handshake',  # PLC cmd_id / ack_id handshake: accepted, done, failed, rejected, path_aborted
     'end_effector',  # PLC End_Effector bit driving the gripper / vacuum plunger
     'fault',      # servo faults / collisions, shown live on the Robot Arm Faults tab
+    'io',         # PLC digital input/output changes and sequence state changes (with the state)
 }
 
 _log_lock = threading.Lock()

@@ -39,7 +39,9 @@ PE_DIGITAL_BYTES = 2     # %I0 (byte 0) and %I1 (byte 1) — 8 bits each
 PA_DIGITAL_BYTES = 2     # %Q0 (byte 0) and %Q1 (byte 1) — 8 bits each
 PE_ANALOG_START  = 64    # %IW64 starts at byte 64 of PE
 PE_ANALOG_BYTES  = 4     # %IW64 (bytes 64-65) + %IW66 (bytes 66-67)
-IO_READ_INTERVAL_S = 0.5 # raw I/O is for display only — slow poll is fine
+IO_READ_INTERVAL_S = 0.2 # raw I/O poll; also feeds the I/O change log (short pulses need a fast poll)
+# Outputs left out of the I/O change log: they toggle many times a second and would flood it.
+IO_LOG_SKIP = {'Q0.0', 'Q0.1'}
 
 # Friendly names from the TIA project — keep these aligned with the IO table.
 RAW_INPUT_NAMES = {
@@ -1318,6 +1320,8 @@ class PLCWorker:
                 'IW66': int(get_int(pe_analog, 2)),
             }
 
+            self._log_io_changes(inputs, outputs)
+
             self.io_cache = {
                 'inputs': inputs,
                 'outputs': outputs,
@@ -1329,6 +1333,32 @@ class PLCWorker:
             self.io_cache['error'] = str(e)
             self.io_cache['timestamp'] = time.time()
             logger.debug(f"raw I/O read failed: {e}")
+
+    def _log_io_changes(self, inputs: Dict[str, bool], outputs: Dict[str, bool]):
+        """Write one 'io' event per digital input/output that changed since the last
+        poll, plus one when the sequence state (DB123 System.State) changes. Each event
+        carries the current state, so the events log shows e.g. 'I0.7 Light Sensor 3 ON
+        (state 9)'. The first poll after (re)connect only records the baseline.
+        Polled every IO_READ_INTERVAL_S, so a pulse shorter than that can be missed."""
+        state = int(self.get_cache_value('system_state', 0) or 0)
+        prev_in = self.io_cache.get('inputs') or {}
+        prev_out = self.io_cache.get('outputs') or {}
+        prev_state = getattr(self, '_io_log_state', None)
+        self._io_log_state = state
+        if prev_state is not None and state != prev_state:
+            log_event('io', 'state_change', f"sequence state {prev_state} -> {state}",
+                      state=state, previous=prev_state)
+        for current, previous, names in ((inputs, prev_in, RAW_INPUT_NAMES),
+                                         (outputs, prev_out, RAW_OUTPUT_NAMES)):
+            if not previous:
+                continue
+            for key, value in current.items():
+                if key in IO_LOG_SKIP or key not in names:
+                    continue
+                if previous.get(key) is not None and previous.get(key) != value:
+                    log_event('io', 'change',
+                              f"{key} {names[key]} {'ON' if value else 'OFF'} (state {state})",
+                              address=key, name=names[key], value=value, state=state)
 
     def get_io_snapshot(self) -> Dict[str, Any]:
         """Return a shallow copy of the cached raw I/O snapshot, decorated with
