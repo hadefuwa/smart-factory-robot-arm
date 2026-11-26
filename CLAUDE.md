@@ -268,7 +268,7 @@ Serial console must be absent from `/boot/firmware/cmdline.txt`.
 
 The colour-bit suppression means a defective cube produces ONLY `defect_detected` (no colour bit) — so a PLC routine that latches the colour first will fall through to the reject branch instead of binning a tape-covered yellow as clean yellow.
 
-Atomic single-bit writes (`plc_worker.queue_bit_write`) are used for `defect_detected` so the surrounding PLC-owned bits in byte 0 (`start`, `reject_command_from_plc`) survive the write. The colour-bit helper still writes a full byte but with the four Pi-owned bits set correctly.
+Atomic single-bit writes (`plc_worker.queue_bit_write`) are used for `defect_detected` and (since 2026-11-26) the three colour bits, so the other bits in byte 0 (`start`, `busy`, `completed`, `defect_detected`, `reject_command_from_plc`) survive the write. The colour-bit helper also re-sends a bit whenever the PLC's last-read value disagrees with what it should be (e.g. PLC code cleared it), instead of only on a colour change; before that fix a cleared Purple bit stayed FALSE while the cube sat there.
 
 Full tag map: `app/DB123_MEMORY_MAP.md` and `app/PLC_PLC_READ_WRITE_MAP.md`. **Note the rename**: the DB124 bit previously named `white_cube_detected` is now `purple_cube_detected` in our Python/JS code — the byte/bit offset (0/7) is unchanged so the TIA project doesn't need updating.
 

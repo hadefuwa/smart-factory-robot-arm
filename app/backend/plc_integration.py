@@ -394,28 +394,36 @@ def queue_cube_detection_bits(yellow: bool, purple: bool, metal: bool):
     """
     Queue a write of the YOLO cube detection bits in DB124.
 
-    Idempotent — skips the enqueue when (yellow, purple, metal) matches the
-    previous call so the PLC worker queue doesn't fill with redundant writes
-    while a single cube sits in front of the camera for many frames.
+    Each bit is written on its own (atomic read-modify-write on the worker
+    thread), because yellow/purple share DB124 byte 0 with start, busy,
+    completed, defect and reject: a whole-byte write clobbered those, and
+    any other writer to byte 0 could wipe the colour bit.
+
+    Skips the enqueue only when the value matches the previous call AND the
+    PLC's last-read value already agrees. If the PLC copy differs (cleared
+    by PLC code or another write), the bit is written again on the next
+    detection cycle instead of staying wrong until the colour changes.
     """
     global _last_cube_detection_bits
     triple = (bool(yellow), bool(purple), bool(metal))
-    if triple == _last_cube_detection_bits:
-        return
     if plc_worker is None:
         logger.warning("PLC worker not initialized — cube bits dropped")
         return
 
-    yp_offset = plc_worker.camera_db_tags['yellow_cube_detected']['byte']
-    yp_byte = bytearray(1)
-    set_bool(yp_byte, 0, plc_worker.camera_db_tags['yellow_cube_detected']['bit'], triple[0])
-    set_bool(yp_byte, 0, plc_worker.camera_db_tags['purple_cube_detected']['bit'], triple[1])
-    plc_worker.queue_write(plc_worker.camera_db_number, yp_offset, yp_byte, "Cube detect Y/P")
+    names = ('yellow_cube_detected', 'purple_cube_detected', 'metal_cube_detected')
+    cache = plc_worker.get_cache_snapshot()
+    plc_agrees = all(bool(cache.get(n, False)) == v for n, v in zip(names, triple))
+    if triple == _last_cube_detection_bits and plc_agrees:
+        return
 
-    metal_offset = plc_worker.camera_db_tags['metal_cube_detected']['byte']
-    metal_byte = bytearray(1)
-    set_bool(metal_byte, 0, plc_worker.camera_db_tags['metal_cube_detected']['bit'], triple[2])
-    plc_worker.queue_write(plc_worker.camera_db_number, metal_offset, metal_byte, "Cube detect M")
+    for name, value in zip(names, triple):
+        if triple == _last_cube_detection_bits and bool(cache.get(name, False)) == value:
+            continue
+        tag = plc_worker.camera_db_tags[name]
+        plc_worker.queue_bit_write(
+            plc_worker.camera_db_number, tag['byte'], tag['bit'], value,
+            f"{name}={value}",
+        )
 
     _last_cube_detection_bits = triple
     logger.debug(f"queued cube detection bits: yellow={triple[0]} purple={triple[1]} metal={triple[2]}")
