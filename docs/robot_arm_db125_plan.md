@@ -717,3 +717,8 @@ gone from DB10, and FC2 sets DB125 byte 52.0 (plc_routing) whenever `use_handsha
 executes only XYZ moves and the joint-zero Home and refuses station commands. Pallet cells: FB9 `Position Cubes` is called from Robot_FC and writes
 `Robot_Positions.Pallet_Cell` from `Robot_Positions.Pallet_Home`; FB13 and the FB9 call in FB19 are gone. HMI Robot-screen buttons now press
 `Robot_Request.HMI_*`. Verified by compile (0 errors) and re-export only; not downloaded or run on the arm.
+
+### 20.1 2026-11-26 11:15: collisions near the base axis
+Two J5 collisions came from waypoints at (0, 0): stale zero `Status.Position` after a PLC download (the Pi wrote the position only on change; now re-sent
+every 0.5 s, e7ab98e, deployed and service verified active) and an unset pallet cell used on an HMI Pallet press (Robot_FC P2 now requires a cube-type flag).
+Robot_Route refuses any route with an XYZ step within 60 mm of the base axis. PLC side compiled only; the Pi refresh was not tested against a reset DB.
