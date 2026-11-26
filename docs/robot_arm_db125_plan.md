@@ -709,3 +709,11 @@ Cause of "the robot only goes to pallet home": nothing fed `Robot_Positions.Pall
 
 ### FB9 restored, 2026-11-25
 The FB9 rewrite was undone at the owner's request (it was rewritten without asking first). FB9 is back to the original (re-exported and compiled). The pallet cell still does not reach the routing: `Pallet_Cell` / `Pallet_Cell_Valid` are not filled by anything. How to feed it is an open design question for the owner.
+
+## 20. 2026-11-26: PLC routing only
+
+The PLC side no longer has the "Pi plans the station move" path: Robot_FC (FB8) went from 38 to 23 networks, the `Use_PLC_Routing` switch is
+gone from DB10, and FC2 sets DB125 byte 52.0 (plc_routing) whenever `use_handshake` is on. The Pi needs no change: with plc_routing on it already
+executes only XYZ moves and the joint-zero Home and refuses station commands. Pallet cells: FB9 `Position Cubes` is called from Robot_FC and writes
+`Robot_Positions.Pallet_Cell` from `Robot_Positions.Pallet_Home`; FB13 and the FB9 call in FB19 are gone. HMI Robot-screen buttons now press
+`Robot_Request.HMI_*`. Verified by compile (0 errors) and re-export only; not downloaded or run on the arm.
