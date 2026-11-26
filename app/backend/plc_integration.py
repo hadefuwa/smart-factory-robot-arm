@@ -24,7 +24,11 @@ _hmi_reset_prev: bool = False          # rising-edge detection for DB123.DBX0.2
 # to 1500-2000ms. The cache from get_plc_cache() reflects what the PLC currently
 # holds, but it lags by one read cycle and may not store every field we write,
 # so we track our own last-written values per-field here.
-_last_written_position = {'x': None, 'y': None, 'z': None}
+_last_written_position = {'x': None, 'y': None, 'z': None, 'at': 0.0}
+# The arm position is re-sent at least this often even when it has not changed. A PLC download or
+# restart can reset DB125 to zeros while the arm sits still; with change-only writes the PLC then
+# kept reading (0, 0, 0) and planned a route from the arm's base axis (collision, 2026-11-26).
+POSITION_REFRESH_S = 0.5
 _last_written_faults = {
     'fault_byte': None,
     'max_temperature': None,
@@ -151,9 +155,11 @@ def queue_robot_position(x: int, y: int, z: int):
         return
 
     xi, yi, zi = int(x), int(y), int(z)
+    now = time.monotonic()
     if (_last_written_position['x'] == xi and
             _last_written_position['y'] == yi and
-            _last_written_position['z'] == zi):
+            _last_written_position['z'] == zi and
+            now - _last_written_position['at'] < POSITION_REFRESH_S):
         return
 
     for field_name, value in (
@@ -169,6 +175,7 @@ def queue_robot_position(x: int, y: int, z: int):
     _last_written_position['x'] = xi
     _last_written_position['y'] = yi
     _last_written_position['z'] = zi
+    _last_written_position['at'] = now
 
 
 def queue_robot_status(connected: bool = None, busy: bool = None):
