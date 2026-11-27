@@ -189,6 +189,10 @@ app = Flask(__name__, static_folder=_FRONTEND_DIR)
 app.config['SECRET_KEY'] = 'your-secret-key-here'
 CORS(app)
 
+# OEE / production logger: /api/oee/summary, /api/oee/trend, /api/oee/events
+import oee_logger
+oee_logger.register_routes(app)
+
 # Initialize SocketIO
 socketio = SocketIO(app, cors_allowed_origins="*", async_mode='threading')
 
@@ -3347,6 +3351,10 @@ def init_clients():
         start_position_logger()
         start_collision_auto_restart()
         start_fault_monitor()
+        try:
+            oee_logger.start(plc_worker)   # own thread; only reads the worker cache
+        except Exception as oee_err:
+            logger.error(f"OEE logger failed to start: {oee_err}")
         # Create compatibility wrapper for gradual migration
         plc_client = PLCClientCompatWrapper(plc_worker)
         logger.info("✅ NEW PLC worker started (100ms cycle, cache-based reads)")

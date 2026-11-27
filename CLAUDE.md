@@ -412,6 +412,16 @@ The legacy USB colour-voting pipeline (`vision_service.py`) is still in the repo
 
 `plc_integration.py` mediates all writes to DB123/DB124/DB125 via the `plc_worker.queue_write` queue. The helpers that the bridge polls into frequently (`queue_robot_status`, `queue_robot_position`, `queue_robot_faults`, `queue_cube_detection_bits`) are **idempotent** — they track last-written values in module state and skip enqueueing when the value hasn't changed. Without this, periodic telemetry from the bridge re-enqueued ~7 PLC writes per poll, saturating the worker's queue and dragging cycle time from ~150 ms to 1500-2000 ms. Any new helper that gets called on a periodic poller should follow the same pattern.
 
+## OEE logger (`oee_logger.py`)
+
+Records production data for the OEE dashboard (a separate Godot app reads it; there is no UI here). Its own thread (`oee-logger`) samples `plc_worker.get_cache_snapshot()` + `io_cache` every 100 ms; it never touches snap7 or slows the worker loop.
+
+- **Signals** (all DB123, non-optimised, so snap7 reads them): `System.State` (2/3 entered = cycle start; 9/10 → 12 = placed; 11 → 12 = quarantine decided by `Inspection_Result` 1 pass / 2 fail; → 0 = aborted, not counted), class counters `Steel/Alluminium/Yellow/Purple_Count` (+1 in State 8 = cube class; camera colour bits are the fallback), `Active_Fault`/`No_Faults`/`Safety_OK` (fault), `Startup_Completed` (stopped), `Pallet_Full` in State 12 (idle). Camera reject = rising edge of `%Q0.6` or DB124 `defect_detected` within 1 s of State 3 (merged within 2 s); reject pulses in other states are ignored.
+- **Machine states**: running, idle (State 2/3 for > 30 s with no cube, or pallet full), fault, stopped (State 0), offline (PLC unreachable). Scheduled = running + idle + fault. Performance uses an ideal cycle of 10 s and is capped at 100 %.
+- **Storage** `/home/pi/sf2/oee/`: `events/oee-active.jsonl` (append + fsync, rotate at 1 MB, max 100 files, nothing older than 12 months) and `rollups.json` (per-day totals + detector checkpoint, temp + rename every 10 s and after each cube). Raw events are the truth: at start-up, events newer than `rollups.last_seq` are replayed; a missing/corrupt `rollups.json` is rebuilt from the events. Service downtime is not credited to any state (a `service_start` event breaks the timeline). Days split at local midnight.
+- **API**: `GET /api/oee/summary?period=today|month|all[&days=1]`, `GET /api/oee/trend?minutes=5[&points=60&window=300]` (rolling OEE series + state timeline), `GET /api/oee/events?since=<epoch|ISO>&after_seq=N&type=cube,state&limit=1000`.
+- **Tests**: `python -m unittest test_oee_logger` (no PLC). `oee_replay.py --out /tmp/x <events-*.jsonl>` replays the recorded sequence/I-O log into a scratch dir (class counters and inspection results are synthesised; it refuses the live dir).
+
 ## Cube detector training
 
 Local workflow in `cube-training/` — Windows-side, never on the Pi.
