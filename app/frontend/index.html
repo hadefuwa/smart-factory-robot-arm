@@ -1,365 +1,444 @@
 <!DOCTYPE html>
-<html lang="en" data-theme="light">
+<html lang="en" data-theme="dark">
 <head>
   <meta charset="utf-8" />
-  <link rel="apple-touch-icon" sizes="76x76" href="/assets/img/apple-icon.png">
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Smart Factory 2 · Line Overview</title>
   <link rel="icon" type="image/png" href="/assets/img/favicon.png">
-  <meta http-equiv="X-UA-Compatible" content="IE=edge,chrome=1" />
-  <title>Smart Factory - Control Dashboard</title>
-  <meta content='width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=0, shrink-to-fit=no' name='viewport' />
-
-  <link rel="stylesheet" href="/assets/fontawesome/css/all.min.css">
-  <link href="/assets/css/matrix-ui-template.css" rel="stylesheet" />
-  <link href="/assets/css/professional-theme.css" rel="stylesheet" />
-
+  <link rel="apple-touch-icon" sizes="76x76" href="/assets/img/apple-icon.png">
   <link rel="manifest" href="/manifest.json">
-  <meta name="theme-color" content="#050c1d">
-  <meta name="mobile-web-app-capable" content="yes">
-  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="theme-color" content="#0f1720">
+  <script>
+    // Same theme key as the other pages (app-shell.js), applied before paint.
+    document.documentElement.setAttribute('data-theme', localStorage.getItem('sf-template-theme') || 'dark');
+  </script>
+  <style>
+    @font-face { font-family: 'Plus Jakarta Sans'; font-weight: 300 700; font-display: swap;
+      src: url('/assets/fonts/PlusJakartaSans-latin.woff2') format('woff2'); }
+    @font-face { font-family: 'Material Icons'; font-weight: 400; font-display: block;
+      src: url('/assets/fonts/MaterialIcons-Regular.woff2') format('woff2'); }
+
+    :root {
+      --bg: #eef1f4; --surface: #ffffff; --surface-2: #f6f8fa; --line: #dde2e8;
+      --ink: #121a23; --ink-2: #4a5663; --ink-3: #7b8794;
+      --accent: #0b5cad;
+      --good: #0ca30c; --good-ink: #006300; --warn: #fab219; --warn-ink: #8a5a00;
+      --crit: #d03b3b; --stop: #7b8794; --off: #3a4450;
+      --steel: #50627a; --alu: #a3b1c2; --yellow: #e2b100; --purple: #7c4dc4; --metal: #2f3a47; --unknown: #b9c0c8;
+      --radius: 14px; --shadow: 0 1px 2px rgba(16,24,40,.06), 0 1px 3px rgba(16,24,40,.05);
+      --mono: ui-monospace, 'Cascadia Mono', 'Consolas', monospace;
+    }
+    [data-theme="dark"] {
+      --bg: #06111a; --surface: #0c1a25; --surface-2: #112331; --line: #1b3344;
+      --ink: #e6f1f7; --ink-2: #9fb6c6; --ink-3: #6c8698;
+      --accent: #22c3e6; --good: #2fd05a; --good-ink: #46dd6f; --warn-ink: #fbbf3a; --stop: #7f93a3; --off: #4b5f6e;
+      --metal: #7389a0; --unknown: #4f6372;
+      --shadow: 0 0 0 1px rgba(34,195,230,.04), 0 8px 24px rgba(0,0,0,.25);
+    }
+    [data-theme="dark"] body { background: radial-gradient(1200px 600px at 20% -10%, #0e2a3b 0%, transparent 60%), var(--bg); background-attachment: fixed; }
+    [data-theme="dark"] .ring #ringArc { filter: drop-shadow(0 0 6px rgba(34,195,230,.55)); }
+    [data-theme="dark"] .nav a.on { box-shadow: inset 0 -2px 0 var(--accent), 0 6px 14px -8px rgba(34,195,230,.7); }
+    * { box-sizing: border-box; }
+    html, body { margin: 0; }
+    body { font-family: 'Plus Jakarta Sans', system-ui, sans-serif; background: var(--bg); color: var(--ink);
+      font-size: 14px; line-height: 1.45; -webkit-font-smoothing: antialiased; }
+    .mi { font-family: 'Material Icons'; font-weight: normal; font-style: normal; font-size: 20px; line-height: 1;
+      display: inline-block; text-transform: none; letter-spacing: normal; white-space: nowrap; direction: ltr;
+      -webkit-font-feature-settings: 'liga'; font-feature-settings: 'liga'; }
+    button { font: inherit; color: inherit; }
+    .num { font-variant-numeric: tabular-nums; }
+
+    /* ---------- top bar ---------- */
+    .topbar { position: sticky; top: 0; z-index: 20; display: flex; align-items: center; gap: 18px;
+      padding: 10px 24px; background: var(--surface); border-bottom: 1px solid var(--line); }
+    .brand { display: flex; align-items: center; gap: 10px; text-decoration: none; color: var(--ink); flex: none; }
+    .brand img { height: 28px; }
+    [data-theme="dark"] .brand img { filter: brightness(0) invert(1); opacity: .9; }
+    .brand b { font-size: 15px; letter-spacing: -.01em; }
+    .brand span { color: var(--ink-3); font-weight: 500; }
+    .nav { display: flex; gap: 2px; overflow-x: auto; flex: 1; scrollbar-width: none; }
+    .nav a { display: flex; align-items: center; gap: 6px; padding: 7px 11px; border-radius: 8px; white-space: nowrap;
+      color: var(--ink-2); text-decoration: none; font-weight: 500; font-size: 13px; }
+    .nav a .mi { font-size: 17px; }
+    .nav a:hover { background: var(--surface-2); color: var(--ink); }
+    .nav a.on { background: var(--surface-2); color: var(--ink); box-shadow: inset 0 -2px 0 var(--accent); }
+    .top-right { display: flex; align-items: center; gap: 10px; flex: none; }
+    .link-pill { display: flex; align-items: center; gap: 7px; font-size: 12px; color: var(--ink-2);
+      padding: 5px 10px; border: 1px solid var(--line); border-radius: 999px; }
+    .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--stop); flex: none; }
+    .dot.ok { background: var(--good); } .dot.warn { background: var(--warn); } .dot.bad { background: var(--crit); }
+    .icon-btn { width: 34px; height: 34px; border-radius: 9px; border: 1px solid var(--line); background: var(--surface);
+      display: grid; place-items: center; cursor: pointer; color: var(--ink-2); }
+    .icon-btn:hover { color: var(--ink); background: var(--surface-2); }
+
+    /* ---------- layout ---------- */
+    .page { max-width: 1480px; margin: 0 auto; padding: 22px 24px 40px; display: grid; gap: 18px; }
+    .card { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: var(--shadow); }
+    .card-h { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 16px 18px 0; }
+    .card-h h2 { margin: 0; font-size: 13px; font-weight: 600; letter-spacing: .02em; color: var(--ink-2); text-transform: uppercase; }
+    .card-h small { color: var(--ink-3); font-size: 12px; }
+    .card-b { padding: 14px 18px 18px; }
+    .grid-main { display: grid; grid-template-columns: minmax(0, 65fr) minmax(320px, 35fr); gap: 18px; align-items: start; }
+    .topbar { min-height: 56px; padding-top: 0; padding-bottom: 0; }
+    .link-pill b { color: var(--ink); font-weight: 600; }
+
+    /* ---------- subsystem matrix ---------- */
+    .subs { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+    .sub { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 13px 14px; box-shadow: var(--shadow);
+      display: flex; flex-direction: column; gap: 6px; min-width: 0; border-left: 4px solid var(--stop); }
+    .sub[data-l="ok"] { border-left-color: var(--good); }
+    .sub[data-l="warn"] { border-left-color: var(--warn); background: color-mix(in srgb, var(--warn) 7%, var(--surface)); }
+    .sub[data-l="bad"] { border-left-color: var(--crit); background: color-mix(in srgb, var(--crit) 7%, var(--surface)); }
+    .sub .h { display: flex; align-items: center; gap: 7px; color: var(--ink-2); font-size: 12.5px; font-weight: 600; }
+    .sub .h .mi { font-size: 17px; color: var(--ink-3); }
+    a.sub { text-decoration: none; color: inherit; position: relative; transition: border-color .15s, transform .15s; }
+    a.sub:hover { border-color: var(--accent); transform: translateY(-1px); }
+    a.sub .chev { position: absolute; right: 10px; top: 50%; transform: translateY(-50%); color: var(--ink-3); font-size: 18px; }
+    a.sub:hover .chev { color: var(--accent); }
+    .sub .v { font-size: 17px; font-weight: 700; letter-spacing: .01em; }
+    .sub[data-l="ok"] .v { color: var(--good-ink); } .sub[data-l="warn"] .v { color: var(--warn-ink); } .sub[data-l="bad"] .v { color: var(--crit); }
+    .sub .d { font-size: 12px; color: var(--ink-3); font-family: var(--mono); font-variant-numeric: tabular-nums; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    @media (max-width: 1400px) { .subs { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+
+    /* ---------- faults & quality ---------- */
+    .fq { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+    .fq div { background: var(--surface-2); border-radius: 9px; padding: 9px 11px; }
+    .fq small { display: block; color: var(--ink-3); font-size: 11.5px; font-weight: 600; }
+    .fq b { font-size: 18px; font-variant-numeric: tabular-nums; }
+    .fq .wide { grid-column: 1 / -1; display: flex; align-items: center; gap: 10px; }
+    .fq .wide.bad { background: color-mix(in srgb, var(--crit) 12%, var(--surface)); color: var(--crit); }
+    .fq .wide.ok { color: var(--good-ink); }
+    .lock { display: none; align-items: center; gap: 5px; font-size: 11.5px; font-weight: 600; color: var(--warn-ink);
+      border: 1px solid color-mix(in srgb, var(--warn) 60%, var(--line)); padding: 3px 8px; border-radius: 999px; }
+    .lock.show { display: inline-flex; }
+    .col { display: grid; gap: 18px; }
+    @media (max-width: 1180px) { .grid-main { grid-template-columns: 1fr; } }
+
+    /* ---------- line status ---------- */
+    .status { display: grid; grid-template-columns: 300px minmax(0, 1fr) auto; overflow: hidden; }
+    .state-tile { padding: 20px 22px; color: #fff; background: var(--stop); display: flex; flex-direction: column; justify-content: space-between; gap: 14px; }
+    .state-tile[data-s="running"] { background: #0b8a0b; }
+    .state-tile[data-s="idle"] { background: var(--warn); color: #1b1300; }
+    .state-tile[data-s="fault"] { background: var(--crit); }
+    .state-tile[data-s="offline"] { background: var(--off); }
+    .state-tile .lbl { font-size: 11px; letter-spacing: .12em; text-transform: uppercase; opacity: .85; font-weight: 600; }
+    .state-tile .big { display: flex; align-items: center; gap: 10px; font-size: 34px; font-weight: 700; letter-spacing: -.02em; line-height: 1; }
+    .state-tile .big .mi { font-size: 32px; }
+    .state-tile .since { font-size: 13px; opacity: .9; }
+    .state-tile .why { font-size: 12.5px; font-weight: 600; background: rgba(0,0,0,.16); padding: 6px 9px; border-radius: 7px; }
+    .state-tile .why:empty { display: none; }
+
+    .seq { padding: 18px 22px; min-width: 0; display: flex; flex-direction: column; gap: 14px; justify-content: center; }
+    .seq-now { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
+    .seq-now .step-no { font-family: var(--mono); font-size: 12px; color: var(--ink-3); border: 1px solid var(--line); border-radius: 6px; padding: 2px 7px; }
+    .seq-now strong { font-size: 20px; letter-spacing: -.01em; }
+    .seq-now span.desc { color: var(--ink-2); font-size: 13px; }
+    .track { display: grid; grid-template-columns: repeat(13, 1fr); gap: 4px; }
+    .track i { height: 8px; border-radius: 4px; background: var(--surface-2); border: 1px solid var(--line); position: relative; cursor: default; }
+    .track i.done { background: color-mix(in srgb, var(--accent) 35%, var(--surface-2)); border-color: transparent; }
+    .track i.now { background: var(--accent); border-color: transparent; box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 25%, transparent); }
+    .track i.q { background-image: repeating-linear-gradient(45deg, transparent 0 3px, color-mix(in srgb, var(--ink-3) 40%, transparent) 3px 4px); }
+    .track-lbls { display: grid; grid-template-columns: repeat(13, 1fr); gap: 4px; font-size: 10.5px; color: var(--ink-3); font-family: var(--mono); }
+    .track-lbls span { text-align: center; }
+    .flags { display: flex; gap: 6px; flex-wrap: wrap; }
+    .flag { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; padding: 4px 9px; border-radius: 999px;
+      background: var(--surface-2); border: 1px solid var(--line); color: var(--ink-2); }
+    .flag.bad { color: var(--crit); border-color: color-mix(in srgb, var(--crit) 40%, var(--line)); }
+    .flag.ok .dot { background: var(--good); } .flag.bad .dot { background: var(--crit); }
+
+    .controls { padding: 18px 20px; border-left: 1px solid var(--line); display: grid; grid-template-columns: 1fr 1fr; gap: 8px; align-content: center; min-width: 250px; }
+    .ctl { display: flex; align-items: center; justify-content: center; gap: 7px; height: 42px; padding: 0 14px; border-radius: 10px;
+      border: 1px solid var(--line); background: var(--surface); cursor: pointer; font-weight: 600; font-size: 13px; }
+    .ctl:hover { background: var(--surface-2); }
+    .ctl:disabled { opacity: .5; cursor: wait; }
+    .ctl.start { background: #0b8a0b; color: #fff; border-color: transparent; }
+    .ctl.start:hover { background: #097609; }
+    .ctl.estop { grid-column: 1 / -1; background: var(--crit); color: #fff; border-color: transparent; height: 46px; letter-spacing: .03em; }
+    .ctl.estop:hover { background: #b52f2f; }
+    .ctl .mi { font-size: 19px; }
+    @media (max-width: 980px) {
+      .status { grid-template-columns: 1fr; }
+      .controls { border-left: 0; border-top: 1px solid var(--line); }
+    }
+
+    /* ---------- OEE ---------- */
+    .seg { display: inline-flex; background: var(--surface-2); border: 1px solid var(--line); border-radius: 9px; padding: 2px; }
+    .seg button { border: 0; background: transparent; padding: 5px 12px; border-radius: 7px; cursor: pointer; font-size: 12.5px; font-weight: 600; color: var(--ink-2); }
+    .seg button.on { background: var(--surface); color: var(--ink); box-shadow: var(--shadow); outline: 1px solid var(--line); }
+    .oee { display: grid; grid-template-columns: 200px minmax(0, 1fr); gap: 26px; align-items: center; }
+    .ring { position: relative; width: 180px; height: 180px; margin: 0 auto; }
+    .ring svg { width: 100%; height: 100%; transform: rotate(-90deg); }
+    .ring .c { position: absolute; inset: 0; display: grid; place-content: center; text-align: center; }
+    .ring .c b { font-size: 40px; letter-spacing: -.03em; line-height: 1; }
+    .ring .c span { font-size: 11px; letter-spacing: .14em; color: var(--ink-3); font-weight: 600; margin-top: 6px; }
+    .factors { display: grid; gap: 16px; }
+    .factor-h { display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 7px; }
+    .factor-h span { font-weight: 600; }
+    .factor-h small { color: var(--ink-3); font-size: 12px; margin-left: 6px; font-weight: 400; }
+    .factor-h b { font-size: 18px; letter-spacing: -.01em; }
+    .bar { height: 8px; background: var(--surface-2); border-radius: 4px; overflow: hidden; border: 1px solid var(--line); }
+    .bar i { display: block; height: 100%; width: 0; background: var(--accent); border-radius: 4px; transition: width .5s ease; }
+    @media (max-width: 640px) { .oee { grid-template-columns: 1fr; } }
+
+    /* ---------- production numbers ---------- */
+    .kpis { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); }
+    .kpi { padding: 16px 18px; border-left: 1px solid var(--line); }
+    .kpi:first-child { border-left: 0; }
+    .kpi .k { font-size: 12px; color: var(--ink-3); font-weight: 600; display: flex; align-items: center; gap: 6px; }
+    .kpi .k .mi { font-size: 16px; }
+    .kpi .v { font-size: 28px; font-weight: 700; letter-spacing: -.02em; margin-top: 4px; line-height: 1.1; }
+    .kpi .v small { font-size: 13px; font-weight: 500; color: var(--ink-3); margin-left: 3px; }
+    .kpi .s { font-size: 12px; color: var(--ink-2); margin-top: 3px; }
+    @media (max-width: 900px) { .kpis { grid-template-columns: repeat(2, 1fr); } .kpi { border-left: 0; border-top: 1px solid var(--line); } }
+
+    /* ---------- mix ---------- */
+    .mix-bar { display: flex; gap: 2px; height: 22px; border-radius: 6px; overflow: hidden; background: var(--surface-2); }
+    .mix-bar i { display: block; height: 100%; min-width: 0; transition: flex-grow .5s ease; }
+    .mix-legend { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px 18px; margin-top: 14px; }
+    .mix-item { display: flex; align-items: center; gap: 9px; }
+    .sw { width: 12px; height: 12px; border-radius: 3px; flex: none; }
+    .mix-item .n { margin-left: auto; font-weight: 700; }
+    .mix-item .p { color: var(--ink-3); font-size: 12px; width: 38px; text-align: right; }
+    .mix-item .r { color: var(--crit); font-size: 11.5px; }
+    .empty-note { color: var(--ink-3); font-size: 13px; }
+
+    /* ---------- trend ---------- */
+    .chart { position: relative; }
+    .chart svg { display: block; width: 100%; height: 170px; overflow: visible; }
+    .chart .grid line { stroke: var(--line); stroke-width: 1; }
+    .chart .axis text { fill: var(--ink-3); font-size: 10.5px; font-family: var(--mono); }
+    .chart rect.b { fill: var(--accent); }
+    .chart rect.hit { fill: transparent; }
+    .chart rect.hit:hover + rect.b, .chart g.col:hover rect.b { fill: color-mix(in srgb, var(--accent) 70%, var(--ink)); }
+    .tip { position: absolute; pointer-events: none; background: var(--ink); color: var(--surface); font-size: 12px; padding: 6px 9px;
+      border-radius: 7px; white-space: nowrap; transform: translate(-50%, -100%); opacity: 0; transition: opacity .1s; z-index: 5; }
+    .strip { display: flex; height: 14px; margin-top: 10px; border-radius: 4px; overflow: hidden; gap: 1px; background: var(--surface-2); }
+    .strip i { display: block; height: 100%; }
+    .st-running { background: var(--good); } .st-idle { background: var(--warn); } .st-fault { background: var(--crit); }
+    .st-stopped { background: var(--stop); } .st-offline { background: var(--off); }
+    .legend-row { display: flex; flex-wrap: wrap; gap: 14px; margin-top: 10px; font-size: 12px; color: var(--ink-2); }
+    .legend-row span { display: inline-flex; align-items: center; gap: 6px; }
+    .legend-row i { width: 10px; height: 10px; border-radius: 2px; display: inline-block; }
+    .times { display: grid; grid-template-columns: repeat(5, 1fr); gap: 8px; margin-top: 14px; }
+    .times div { background: var(--surface-2); border-radius: 9px; padding: 8px 10px; }
+    .times small { display: flex; align-items: center; gap: 6px; color: var(--ink-3); font-size: 11.5px; font-weight: 600; }
+    .times b { font-size: 15px; display: block; margin-top: 2px; }
+
+    /* ---------- side column ---------- */
+    .health { list-style: none; margin: 0; padding: 0; }
+    .health li { display: flex; align-items: center; gap: 11px; padding: 10px 0; border-top: 1px solid var(--line); }
+    .health li:first-child { border-top: 0; padding-top: 0; }
+    .health .mi { color: var(--ink-3); font-size: 19px; }
+    .health .t { flex: 1; min-width: 0; }
+    .health .t b { display: block; font-weight: 600; font-size: 13.5px; }
+    .health .t small { color: var(--ink-3); font-size: 12px; display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .health .state { font-size: 12px; font-weight: 600; display: flex; align-items: center; gap: 6px; color: var(--ink-2); }
+
+    .pallet { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+    .pallet i { aspect-ratio: 1.6; border-radius: 7px; border: 1.5px dashed var(--line); display: grid; place-items: center;
+      font-style: normal; font-size: 11px; color: var(--ink-3); font-family: var(--mono); }
+    .pallet i.full { border: 0; background: var(--accent); color: #fff; }
+    .pallet-foot { display: flex; justify-content: space-between; margin-top: 10px; font-size: 12px; color: var(--ink-2); }
+
+    .ovr { display: flex; align-items: center; justify-content: space-between; padding: 9px 0; border-top: 1px solid var(--line); }
+    .ovr:first-child { border-top: 0; padding-top: 0; }
+    .ovr span { font-weight: 500; }
+    .sw-toggle { position: relative; width: 40px; height: 22px; flex: none; }
+    .sw-toggle input { opacity: 0; width: 0; height: 0; position: absolute; }
+    .sw-toggle span { position: absolute; inset: 0; border-radius: 999px; background: var(--line); cursor: pointer; transition: background .15s; }
+    .sw-toggle span::after { content: ''; position: absolute; top: 3px; left: 3px; width: 16px; height: 16px; border-radius: 50%; background: #fff; transition: transform .15s; box-shadow: 0 1px 2px rgba(0,0,0,.25); }
+    .sw-toggle input:checked + span { background: var(--warn); }
+    .sw-toggle input:checked + span::after { transform: translateX(18px); }
+    .sw-toggle input:disabled + span { opacity: .5; cursor: wait; }
+    .ovr-note { font-size: 12px; color: var(--ink-3); margin: 10px 0 0; }
+
+    .feed { list-style: none; margin: 0; padding: 0; max-height: 360px; overflow-y: auto; }
+    .feed li { display: grid; grid-template-columns: 54px 14px 1fr; gap: 8px; align-items: center; padding: 7px 0; border-top: 1px solid var(--line); font-size: 13px; }
+    .feed li:first-child { border-top: 0; }
+    .feed time { font-family: var(--mono); font-size: 11.5px; color: var(--ink-3); }
+    .feed .sw { width: 10px; height: 10px; }
+    .feed .x { color: var(--ink-3); font-size: 12px; }
+    .feed .rej { color: var(--crit); font-weight: 600; }
+
+    .banner { display: none; align-items: center; gap: 10px; padding: 10px 14px; border-radius: 10px;
+      background: color-mix(in srgb, var(--crit) 12%, var(--surface)); color: var(--crit); border: 1px solid color-mix(in srgb, var(--crit) 35%, var(--line)); font-weight: 600; }
+    .banner.show { display: flex; }
+
+    .toasts { position: fixed; right: 18px; bottom: 18px; display: grid; gap: 8px; z-index: 50; }
+    .toast { background: var(--ink); color: var(--surface); padding: 10px 14px; border-radius: 10px; font-size: 13px; box-shadow: 0 6px 20px rgba(0,0,0,.2);
+      display: flex; gap: 8px; align-items: center; animation: tin .18s ease-out; }
+    .toast.bad { background: var(--crit); color: #fff; }
+    @keyframes tin { from { transform: translateY(8px); opacity: 0; } }
+    footer { text-align: center; color: var(--ink-3); font-size: 12px; padding: 10px 0 24px; }
+    @media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
+  </style>
 </head>
-<body class="dashboard-v2 sf-page-home">
-  <div class="sf-shell sf-template-shell min-h-screen flex flex-col bg-base-100 text-base-content">
-    <header class="sf-topbar sf-template-headerbar navbar bg-base-200 px-4 border-b border-base-300">
-      <div class="sf-template-header-left flex-none flex items-center gap-2">
-        <button class="sf-icon-btn btn btn-ghost btn-sm btn-square" id="sfMenuToggle" type="button" aria-label="Open navigation">
-          <i class="material-icons">menu</i>
-        </button>
-        <a href="/index.html" class="sf-template-logo-link flex items-center gap-2">
-          <img src="/assets/img/matrix2.png" alt="Matrix Logo" class="h-8 w-auto" />
-          <span class="sf-brand-text">Smart Factory</span>
-        </a>
-      </div>
-      <div class="sf-template-header-center flex-1 flex justify-center">
-        <span class="sf-template-shell-title">Smart Factory 2</span>
-      </div>
-      <div class="sf-template-header-right flex-none flex items-center gap-4">
-        <button class="sf-theme-toggle" type="button" data-sf-theme-toggle aria-label="Toggle theme" title="Toggle theme">
-          <span class="sf-theme-toggle-icon-wrap">
-            <i class="material-icons sf-theme-icon-sun">light_mode</i>
-            <i class="material-icons sf-theme-icon-moon">dark_mode</i>
-          </span>
-        </button>
-      </div>
-    </header>
-
-    <div class="sf-template-body flex flex-1 bg-base-100 relative">
-      <div class="sf-backdrop fixed inset-0 bg-black/50 z-40 hidden transition-opacity duration-300 md:hidden" id="sfBackdrop"></div>
-
-      <aside class="sf-sidebar sf-template-sidebar fixed md:static inset-y-0 left-0 z-50 w-72 border-r border-base-300 bg-base-200 transition-all duration-300 ease-in-out transform -translate-x-full md:translate-x-0 md:block flex flex-col overflow-hidden" id="sfSidebar">
-        <div class="sf-template-sidebar-head flex items-start justify-between gap-3 p-4 border-b border-base-300 flex-shrink-0">
-          <div>
-            <p class="sf-template-sidebar-kicker">Workspace</p>
-            <strong>Smart Factory</strong>
-          </div>
-          <div class="sf-template-sidebar-actions flex items-center gap-2">
-            <button class="sf-icon-btn sf-mobile-only btn btn-ghost btn-sm btn-square md:hidden" id="sfSidebarClose" type="button" aria-label="Close navigation">
-              <i class="material-icons">close</i>
-            </button>
-            <button class="sf-icon-btn sf-desktop-only btn btn-ghost btn-sm btn-square hidden md:inline-flex" id="sfCollapseBtn" type="button" aria-label="Toggle sidebar width">
-              <i class="material-icons">left_panel_open</i>
-            </button>
-          </div>
-        </div>
-        <nav class="sf-nav sf-template-nav flex-1 overflow-y-auto overscroll-contain p-4" aria-label="Primary navigation">
-          <ul class="sf-template-menu menu gap-1" id="sidebar-menu">
-            <li class="sf-menu-title"><span>Production</span></li>
-              <li><a class="sf-nav-item active flex items-center gap-3 rounded-lg" href="/index.html"><i class="material-icons">dashboard</i><span class="sf-nav-text">Dashboard</span></a></li>
-              <li><a class="sf-nav-item flex items-center gap-3 rounded-lg" href="/robot-arm.html"><i class="material-icons">precision_manufacturing</i><span class="sf-nav-text">Robot Arm</span></a></li>
-              <li><a class="sf-nav-item flex items-center gap-3 rounded-lg" href="/vision.html"><i class="material-icons">visibility</i><span class="sf-nav-text">Vision System</span></a></li>
-              <li><a class="sf-nav-item flex items-center gap-3 rounded-lg" href="/rfid.html"><i class="material-icons">nfc</i><span class="sf-nav-text">RFID Tracking</span></a></li>
-              <li><a class="sf-nav-item flex items-center gap-3 rounded-lg" href="/plc-setup.html"><i class="material-icons">analytics</i><span class="sf-nav-text">PLC Setup</span></a></li>
-              <li><a class="sf-nav-item flex items-center gap-3 rounded-lg" href="/io-link.html"><i class="material-icons">settings_input_component</i><span class="sf-nav-text">IO-Link Master</span></a></li>
-              <li><a class="sf-nav-item flex items-center gap-3 rounded-lg" href="/edge-device-stats.html"><i class="material-icons">memory</i><span class="sf-nav-text">Edge Device Stats</span></a></li>
-            <li class="sf-menu-title sf-menu-gap"><span>Utilities</span></li>
-              <li><a class="sf-nav-item flex items-center gap-3 rounded-lg" href="/hotspot-status.html"><i class="material-icons">wifi</i><span class="sf-nav-text">Hotspot Status</span></a></li>
-              <li><a class="sf-nav-item flex items-center gap-3 rounded-lg" href="/color-voting-test.html"><i class="material-icons">palette</i><span class="sf-nav-text">Color Voting Test</span></a></li>
-          </ul>
-        </nav>
-      </aside>
-
-      <div class="sf-main">
-        <div class="sf-template-pagehead">
-          <div class="sf-topbar-title-wrap">
-            <p class="sf-eyebrow">Operations Cockpit</p>
-            <h1 class="sf-topbar-title">Production Command Center</h1>
-          </div>
-        </div>
-
-        <main class="sf-content">
-        <div class="sf-warning alert alert-warning shadow-sm hidden" id="sfSoftWarning" role="status" aria-live="polite"></div>
-
-        <section class="sf-hero sf-hero-home sf-stage sf-stage-1 card border border-base-300 shadow-lg">
-          <div class="card-body gap-8 p-6 sm:p-8 lg:grid lg:grid-cols-[minmax(0,1.45fr)_minmax(0,1fr)] lg:items-stretch lg:gap-10">
-            <div class="sf-hero-copy flex flex-col justify-center gap-4">
-              <p class="sf-eyebrow text-xs font-semibold uppercase tracking-wider text-primary">Live industrial telemetry</p>
-              <h2 class="text-2xl sm:text-3xl font-bold leading-tight tracking-tight text-base-content">
-                Command, monitor, and diagnose the line in real time.
-              </h2>
-              <p class="text-sm sm:text-base leading-relaxed text-base-content/70 max-w-xl">
-                Robot, PLC, vision, and quality in one place—no tab-hopping on the floor.
-              </p>
-              <div class="sf-hero-actions flex flex-wrap gap-3 pt-1">
-                <button class="sf-btn sf-btn-primary btn btn-success gap-2" type="button" data-action="pickPlace">
-                  <i class="material-icons text-lg">play_arrow</i>
-                  Start Pick &amp; Place
-                </button>
-                <button class="sf-btn sf-btn-ghost btn btn-outline gap-2" type="button" data-action="homeRobot">
-                  <i class="material-icons text-lg">home</i>
-                  Home Robot
-                </button>
-              </div>
-            </div>
-            <div class="sf-hero-chips flex flex-col gap-3">
-              <div class="rounded-xl bg-base-100 border border-base-300 p-4 shadow-sm">
-                <p class="text-xs font-semibold uppercase tracking-wide text-base-content/50 mb-3">At a glance</p>
-                <ul class="divide-y divide-base-200">
-                  <li class="flex items-start justify-between gap-3 py-3 first:pt-0">
-                    <span class="text-sm text-base-content/60">System mode</span>
-                    <span class="text-sm font-semibold font-mono text-right text-base-content tabular-nums" data-bind="meta.mode">AUTONOMOUS</span>
-                  </li>
-                  <li id="sfBackendChip" class="sf-chip flex items-start justify-between gap-3 py-3 rounded-md px-1 -mx-1">
-                    <span class="text-sm text-base-content/60">Backend health</span>
-                    <span class="text-sm font-semibold font-mono text-right text-base-content tabular-nums" data-bind="meta.backendHealth">CHECKING</span>
-                  </li>
-                  <li class="flex items-start justify-between gap-3 py-3 last:pb-0">
-                    <span class="text-sm text-base-content/60">Last refresh</span>
-                    <span class="text-sm font-semibold font-mono text-right text-base-content tabular-nums" data-bind="meta.lastRefresh">--:--:--</span>
-                  </li>
-                </ul>
-              </div>
-              <button class="sf-btn sf-btn-danger sf-hero-estop btn btn-error btn-block gap-2 min-h-12" type="button" data-action="emergencyStop">
-                <i class="material-icons text-lg">warning</i>
-                Emergency stop
-              </button>
-            </div>
-          </div>
-        </section>
-
-        <section class="sf-metrics sf-stage sf-stage-2 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-4" aria-label="Live metrics">
-          <article class="stat sf-kpi-tile bg-base-200 shadow-lg rounded-lg" data-state="online">
-            <div class="stat-figure text-base-content/70">
-              <i class="material-icons">precision_manufacturing</i>
-            </div>
-            <div class="stat-title">Robot Status</div>
-            <div class="stat-value text-2xl" data-bind="robot.status">READY</div>
-            <div class="stat-desc flex items-center gap-2">
-              <span class="sf-status-dot" data-bind="robot.connectedState"></span>
-              <span data-bind="robot.positionText">Position: (0, 0, 0)</span>
-            </div>
-          </article>
-
-          <article class="stat sf-kpi-tile bg-base-200 shadow-lg rounded-lg" data-state="online">
-            <div class="stat-figure text-base-content/70">
-              <i class="material-icons">visibility</i>
-            </div>
-            <div class="stat-title">Vision System</div>
-            <div class="stat-value text-2xl" data-bind="vision.status">ACTIVE</div>
-            <div class="stat-desc flex items-center gap-2">
-              <span class="sf-status-dot" data-bind="vision.activeState"></span>
-              <span><span data-bind="vision.fps">0</span> FPS live throughput</span>
-            </div>
-          </article>
-
-          <article class="stat sf-kpi-tile bg-base-200 shadow-lg rounded-lg" data-state="pending">
-            <div class="stat-figure text-base-content/70">
-              <i class="material-icons">router</i>
-            </div>
-            <div class="stat-title">PLC Connection</div>
-            <div class="stat-value text-2xl" data-bind="plc.status">CHECKING</div>
-            <div class="stat-desc flex items-center gap-2">
-              <span class="sf-status-dot" data-bind="plc.connectedState"></span>
-              <span data-bind="plc.ip">192.168.0.1</span>
-            </div>
-          </article>
-
-          <article class="stat sf-kpi-tile bg-base-200 shadow-lg rounded-lg" data-state="neutral">
-            <div class="stat-figure text-base-content/70">
-              <i class="material-icons">nfc</i>
-            </div>
-            <div class="stat-title">RFID Scans</div>
-            <div class="stat-value text-2xl" data-bind="production.rfidCount">0</div>
-            <div class="stat-desc">Last scan: <span data-bind="production.rfidLast">Never</span></div>
-          </article>
-
-          <article class="stat sf-kpi-tile bg-base-200 shadow-lg rounded-lg" data-state="online">
-            <div class="stat-figure text-base-content/70">
-              <i class="material-icons">inventory_2</i>
-            </div>
-            <div class="stat-title">Production Counter</div>
-            <div class="stat-value text-2xl" data-bind="production.counter">0</div>
-            <div class="stat-desc">Items processed</div>
-          </article>
-
-          <article class="stat sf-kpi-tile bg-base-200 shadow-lg rounded-lg" data-state="pending">
-            <div class="stat-figure text-base-content/70">
-              <i class="material-icons">conveyor_belt</i>
-            </div>
-            <div class="stat-title">Conveyor System</div>
-            <div class="stat-value text-2xl" data-bind="line.conveyorStatus">UNKNOWN</div>
-            <div class="stat-desc" data-bind="line.conveyorLabel">Status: checking</div>
-          </article>
-
-          <article class="stat sf-kpi-tile bg-base-200 shadow-lg rounded-lg" data-state="pending">
-            <div class="stat-figure text-base-content/70">
-              <i class="material-icons">engineering</i>
-            </div>
-            <div class="stat-title">Gantry Robot</div>
-            <div class="stat-value text-2xl" data-bind="line.gantryStatus">UNKNOWN</div>
-            <div class="stat-desc" data-bind="line.gantryLabel">Status: checking</div>
-          </article>
-
-          <article class="stat sf-kpi-tile bg-base-200 shadow-lg rounded-lg" data-state="online">
-            <div class="stat-figure text-base-content/70">
-              <i class="material-icons">schedule</i>
-            </div>
-            <div class="stat-title">System Uptime</div>
-            <div class="stat-value text-2xl"><span data-bind="uptime.percent">0.0</span>%</div>
-            <div class="stat-desc" data-bind="uptime.duration">0h 0m</div>
-            <div class="sf-progress-track"><div class="sf-progress-fill" id="uptimeFill"></div></div>
-          </article>
-        </section>
-
-        <section class="sf-row sf-stage sf-stage-3">
-          <article class="sf-panel sf-actions-panel card bg-base-200 shadow-xl border border-base-300">
-            <div class="card-body gap-4">
-            <header class="sf-panel-head">
-              <h3>Quick Actions</h3>
-              <p>Execute operational controls without leaving the dashboard.</p>
-            </header>
-
-            <div class="sf-segmented tabs tabs-boxed bg-base-100 border border-base-300" role="tablist" aria-label="Action groups">
-              <button class="active tab tab-active" type="button" role="tab" aria-selected="true" data-segment-target="segment-hmi">HMI Control</button>
-              <button class="tab" type="button" role="tab" aria-selected="false" data-segment-target="segment-robot">Robot</button>
-              <button class="tab" type="button" role="tab" aria-selected="false" data-segment-target="segment-vision">Vision</button>
-              <button class="tab" type="button" role="tab" aria-selected="false" data-segment-target="segment-plc">PLC</button>
-            </div>
-
-            <div class="sf-action-group active grid gap-3 sm:grid-cols-2" id="segment-hmi" role="tabpanel">
-              <button class="sf-action-btn btn btn-success justify-start" type="button" data-action="hmiStart"><i class="material-icons">play_arrow</i><span>Start</span></button>
-              <button class="sf-action-btn btn btn-outline justify-start" type="button" data-action="hmiStop"><i class="material-icons">stop_circle</i><span>Stop</span></button>
-              <button class="sf-action-btn btn btn-outline justify-start" type="button" data-action="hmiReset"><i class="material-icons">restart_alt</i><span>Reset</span></button>
-              <button class="sf-action-btn btn btn-warning justify-start" type="button" data-action="faultReset"><i class="material-icons">report_off</i><span>Fault Reset</span></button>
-
-              <div class="sf-override-row col-span-full flex items-center justify-between gap-3 rounded-lg border border-base-300 bg-base-100 px-3 py-2">
-                <span class="text-sm font-medium">Conveyor 1 Override</span>
-                <input type="checkbox" class="toggle toggle-sm toggle-warning" id="hmiOverrideConveyor1" data-override-tag="conveyor1_override">
-              </div>
-              <div class="sf-override-row col-span-full flex items-center justify-between gap-3 rounded-lg border border-base-300 bg-base-100 px-3 py-2">
-                <span class="text-sm font-medium">Conveyor 2 Override</span>
-                <input type="checkbox" class="toggle toggle-sm toggle-warning" id="hmiOverrideConveyor2" data-override-tag="conveyor2_override">
-              </div>
-              <div class="sf-override-row col-span-full flex items-center justify-between gap-3 rounded-lg border border-base-300 bg-base-100 px-3 py-2">
-                <span class="text-sm font-medium">Linear Override</span>
-                <input type="checkbox" class="toggle toggle-sm toggle-warning" id="hmiOverrideLinear" data-override-tag="linear_override">
-              </div>
-            </div>
-
-            <div class="sf-action-group grid gap-3 sm:grid-cols-2" id="segment-robot" role="tabpanel">
-              <button class="sf-action-btn btn btn-outline justify-start" type="button" data-action="homeRobot"><i class="material-icons">home</i><span>Home</span></button>
-              <button class="sf-action-btn btn btn-outline justify-start" type="button" data-action="pickPlace"><i class="material-icons">vertical_align_center</i><span>Pick & Place</span></button>
-              <button class="sf-action-btn danger btn btn-error justify-start" type="button" data-action="emergencyStop"><i class="material-icons">stop</i><span>E-Stop</span></button>
-              <button class="sf-action-btn btn btn-outline justify-start" type="button" data-action="openRobot"><i class="material-icons">open_in_new</i><span>Full Control</span></button>
-            </div>
-
-            <div class="sf-action-group grid gap-3 sm:grid-cols-2" id="segment-vision" role="tabpanel">
-              <button class="sf-action-btn btn btn-outline justify-start" type="button" data-action="startVision"><i class="material-icons">videocam</i><span>Start Camera</span></button>
-              <button class="sf-action-btn btn btn-outline justify-start" type="button" data-action="captureImage"><i class="material-icons">camera</i><span>Capture</span></button>
-              <button class="sf-action-btn btn btn-outline justify-start" type="button" data-action="runInspection"><i class="material-icons">search</i><span>Inspect</span></button>
-              <button class="sf-action-btn btn btn-outline justify-start" type="button" data-action="openVision"><i class="material-icons">open_in_new</i><span>Full Interface</span></button>
-            </div>
-
-            <div class="sf-action-group grid gap-3 sm:grid-cols-2" id="segment-plc" role="tabpanel">
-              <button class="sf-action-btn btn btn-outline justify-start" type="button" data-action="connectPLC"><i class="material-icons">link</i><span>Connect</span></button>
-              <button class="sf-action-btn btn btn-outline justify-start" type="button" data-action="readPLC"><i class="material-icons">refresh</i><span>Read Status</span></button>
-              <button class="sf-action-btn btn btn-outline justify-start" type="button" data-action="writePLC"><i class="material-icons">edit</i><span>Write Data</span></button>
-              <button class="sf-action-btn btn btn-outline justify-start" type="button" data-action="openPLC"><i class="material-icons">open_in_new</i><span>Diagnostics</span></button>
-            </div>
-            </div>
-          </article>
-
-          <article class="sf-panel sf-alerts-panel card bg-base-200 shadow-xl border border-base-300">
-            <div class="card-body gap-4">
-            <header class="sf-panel-head">
-              <h3>System Alerts</h3>
-              <p>Recent events and state transitions.</p>
-            </header>
-
-            <div class="sf-alerts-list space-y-3" id="alertsTimeline" aria-live="polite">
-              <div class="sf-alert-item alert alert-success shadow-sm">
-                <i class="material-icons">check_circle</i>
-                <div>
-                  <strong>System initialized successfully</strong>
-                  <small>Just now</small>
-                </div>
-              </div>
-            </div>
-            </div>
-          </article>
-        </section>
-
-        <section class="sf-row sf-quality-row sf-stage sf-stage-3">
-          <article class="sf-panel card bg-base-200 shadow-xl border border-base-300">
-            <div class="card-body gap-4">
-            <header class="sf-panel-head">
-              <h3>Fault Overview</h3>
-              <p>Real-time quality anomaly monitoring.</p>
-            </header>
-
-            <div class="sf-fault-grid grid grid-cols-1 gap-3 sm:grid-cols-2">
-              <div class="sf-mini-stat stat bg-base-100 rounded-lg border border-base-300">
-                <div class="stat-title">Total Faults</div>
-                <div class="stat-value text-2xl" data-bind="faults.total">0</div>
-              </div>
-              <div class="sf-mini-stat stat bg-base-100 rounded-lg border border-base-300">
-                <div class="stat-title">Active Faults</div>
-                <div class="stat-value text-2xl" data-bind="faults.active">0</div>
-              </div>
-            </div>
-
-            <p class="sf-kpi-sub" data-bind="faults.summary">Monitoring...</p>
-            <div class="sf-fault-list space-y-3" id="faultList"></div>
-            </div>
-          </article>
-
-          <article class="sf-panel card bg-base-200 shadow-xl border border-base-300">
-            <div class="card-body gap-4">
-            <header class="sf-panel-head">
-              <h3>Quality Performance</h3>
-              <p>Line efficiency and pass-rate trend.</p>
-            </header>
-
-            <div class="sf-metric-stack">
-              <div class="sf-progress-block rounded-box border border-base-300 bg-base-100 p-4">
-                <div class="sf-progress-head"><span>Efficiency</span><strong><span data-bind="efficiency.percent">0.0</span>%</strong></div>
-                <div class="sf-progress-track"><div class="sf-progress-fill" id="efficiencyFill"></div></div>
-              </div>
-
-              <div class="sf-progress-block rounded-box border border-base-300 bg-base-100 p-4">
-                <div class="sf-progress-head"><span>Quality Pass Rate</span><strong><span data-bind="quality.percent">0.0</span>%</strong></div>
-                <div class="sf-progress-track"><div class="sf-progress-fill" id="qualityFill"></div></div>
-              </div>
-            </div>
-
-            <p class="sf-kpi-sub" data-bind="quality.subtitle">Defects: 0 items</p>
-            </div>
-          </article>
-        </section>
-
-        </main>
-      </div>
+<body>
+  <header class="topbar">
+    <a class="brand" href="/index.html">
+      <img src="/assets/img/matrix2.png" alt="Matrix">
+      <b>Smart Factory 2 <span>· Line overview</span></b>
+    </a>
+    <nav class="nav" aria-label="Pages">
+      <a class="on" href="/index.html"><i class="mi">dashboard</i>Overview</a>
+      <a href="/robot-arm.html"><i class="mi">precision_manufacturing</i>Robot Arm</a>
+      <a href="/vision.html"><i class="mi">visibility</i>Vision</a>
+      <a href="/plc-setup.html"><i class="mi">memory</i>PLC</a>
+      <a href="/io-link.html"><i class="mi">settings_input_component</i>IO-Link</a>
+      <a href="/rfid.html"><i class="mi">nfc</i>RFID</a>
+      <a href="/edge-device-stats.html"><i class="mi">developer_board</i>Edge Device</a>
+      <a href="/hotspot-status.html"><i class="mi">wifi</i>Hotspot</a>
+    </nav>
+    <div class="top-right">
+      <span class="link-pill" title="Machine state from the OEE logger"><i class="dot" id="lineDot"></i>Line <b id="lineText">—</b></span>
+      <span class="link-pill" title="Connection to the Raspberry Pi backend"><i class="dot" id="linkDot"></i>Backend <b id="linkText">…</b></span>
+      <span class="link-pill num" title="Last successful refresh"><i class="mi" style="font-size:15px">schedule</i><b id="lastRefresh">--:--:--</b></span>
+      <button class="icon-btn" id="themeBtn" type="button" aria-label="Toggle light/dark theme"><i class="mi" id="themeIcon">dark_mode</i></button>
     </div>
+  </header>
 
-    <footer class="sf-footer-meta sf-template-footer footer footer-center p-4 bg-base-200 text-base-content border-t border-base-300">
-      <span>Matrix TSL <script>document.write(new Date().getFullYear())</script></span>
-      <a href="/">Smart Factory Home</a>
-    </footer>
-  </div>
+  <main class="page">
+    <div class="banner" id="banner" role="alert"><i class="mi">cloud_off</i><span id="bannerText"></span></div>
 
-  <div class="loading-overlay" id="loading-overlay" aria-hidden="true">
-    <div class="spinner"></div>
-  </div>
+    <!-- Line status + controls -->
+    <section class="card status" aria-label="Line status">
+      <div class="state-tile" id="stateTile" data-s="offline">
+        <div class="lbl">Line state</div>
+        <div>
+          <div class="big"><i class="mi" id="stateIcon">hourglass_empty</i><span id="stateName">—</span></div>
+          <div class="since" id="stateSince">waiting for data</div>
+        </div>
+        <div class="why" id="stateWhy"></div>
+      </div>
+      <div class="seq">
+        <div class="seq-now">
+          <span class="step-no" id="seqNo">State –</span>
+          <strong id="seqName">—</strong>
+          <span class="desc" id="seqDesc"></span>
+        </div>
+        <div>
+          <div class="track" id="track" aria-hidden="true"></div>
+          <div class="track-lbls" id="trackLbls" aria-hidden="true"></div>
+        </div>
+        <div class="flags" id="flags"></div>
+      </div>
+      <div class="controls">
+        <button class="ctl start" type="button" data-pulse="hmi_start" data-label="Start"><i class="mi">play_arrow</i>Start</button>
+        <button class="ctl" type="button" data-pulse="hmi_stop" data-label="Stop"><i class="mi">stop</i>Stop</button>
+        <button class="ctl" type="button" data-pulse="hmi_reset" data-label="Reset"><i class="mi">restart_alt</i>Reset</button>
+        <button class="ctl" type="button" data-pulse="confirm_reset" data-label="Fault / pallet reset"><i class="mi">task_alt</i>Confirm reset</button>
+        <button class="ctl estop" type="button" id="estopBtn"><i class="mi">front_hand</i>ROBOT ARM STOP</button>
+      </div>
+    </section>
 
-  <script src="/assets/js/app-shell.js"></script>
-  <script src="/assets/js/dashboard-v2.js"></script>
+    <div class="grid-main">
+      <div class="col">
+        <!-- Subsystems -->
+        <section class="subs" id="subs" aria-label="Subsystems"></section>
+
+        <!-- OEE -->
+        <section class="card" aria-label="OEE">
+          <div class="card-h">
+            <h2>Overall equipment effectiveness</h2>
+            <div class="seg" id="periodSeg" role="tablist" aria-label="Period">
+              <button type="button" class="on" data-period="today">Today</button>
+              <button type="button" data-period="month">This month</button>
+              <button type="button" data-period="all">All time</button>
+            </div>
+          </div>
+          <div class="card-b oee">
+            <div class="ring" title="OEE = Availability × Performance × Quality">
+              <svg viewBox="0 0 120 120" aria-hidden="true">
+                <circle cx="60" cy="60" r="52" fill="none" stroke="var(--surface-2)" stroke-width="11"/>
+                <circle id="ringArc" cx="60" cy="60" r="52" fill="none" stroke="var(--accent)" stroke-width="11"
+                        stroke-linecap="round" stroke-dasharray="0 400" style="transition: stroke-dasharray .6s ease"/>
+              </svg>
+              <div class="c"><b class="num" id="oeeVal">–</b><span>OEE</span></div>
+            </div>
+            <div class="factors">
+              <div>
+                <div class="factor-h"><span>Availability<small>run time ÷ scheduled time</small></span><b class="num" id="fA">–</b></div>
+                <div class="bar"><i id="bA"></i></div>
+              </div>
+              <div>
+                <div class="factor-h"><span>Performance<small id="perfHint">ideal 10 s/cube</small></span><b class="num" id="fP">–</b></div>
+                <div class="bar"><i id="bP"></i></div>
+              </div>
+              <div>
+                <div class="factor-h"><span>Quality<small>good ÷ total cubes</small></span><b class="num" id="fQ">–</b></div>
+                <div class="bar"><i id="bQ"></i></div>
+              </div>
+            </div>
+          </div>
+          <div class="kpis" style="border-top:1px solid var(--line)">
+            <div class="kpi"><div class="k"><i class="mi">inventory_2</i>Cubes</div><div class="v num" id="kTotal">–</div><div class="s" id="kTotalS">&nbsp;</div></div>
+            <div class="kpi"><div class="k"><i class="mi">check_circle</i>Good</div><div class="v num" id="kGood">–</div><div class="s" id="kGoodS">&nbsp;</div></div>
+            <div class="kpi"><div class="k"><i class="mi">block</i>Rejected</div><div class="v num" id="kRej">–</div><div class="s" id="kRejS">&nbsp;</div></div>
+            <div class="kpi"><div class="k"><i class="mi">speed</i>Cubes / min</div><div class="v num" id="kRate">–</div><div class="s">last 60 s</div></div>
+            <div class="kpi"><div class="k"><i class="mi">timer</i>Avg cycle</div><div class="v num" id="kCycle">–</div><div class="s">per cube</div></div>
+          </div>
+        </section>
+
+        <!-- Trend -->
+        <section class="card" aria-label="Last hour">
+          <div class="card-h"><h2>Last hour</h2><small id="trendNote">cubes finished per minute</small></div>
+          <div class="card-b">
+            <div class="chart" id="chart"><svg id="chartSvg" role="img" aria-label="Cubes finished per minute over the last hour"></svg><div class="tip" id="tip"></div></div>
+            <div class="strip" id="strip" title="Machine state over the last hour"></div>
+            <div class="legend-row">
+              <span><i class="st-running"></i>Running</span><span><i class="st-idle"></i>Idle</span><span><i class="st-fault"></i>Fault</span>
+              <span><i class="st-stopped"></i>Stopped</span><span><i class="st-offline"></i>Offline</span>
+            </div>
+            <div class="times" id="times"></div>
+          </div>
+        </section>
+
+        <!-- Material mix -->
+        <section class="card" aria-label="Material mix">
+          <div class="card-h"><h2>Material mix</h2><small id="mixPeriod">today</small></div>
+          <div class="card-b">
+            <div class="mix-bar" id="mixBar"></div>
+            <div class="mix-legend" id="mixLegend"></div>
+          </div>
+        </section>
+      </div>
+
+      <aside class="col">
+        <section class="card" aria-label="Overrides">
+          <div class="card-h"><h2>Manual overrides</h2><span class="lock" id="ovrLock"></span></div>
+          <div class="card-b">
+            <label class="ovr"><span>Conveyor 1</span><span class="sw-toggle"><input type="checkbox" data-override="conveyor1_override"><span></span></span></label>
+            <label class="ovr"><span>Conveyor 2</span><span class="sw-toggle"><input type="checkbox" data-override="conveyor2_override"><span></span></span></label>
+            <label class="ovr"><span>Linear actuator</span><span class="sw-toggle"><input type="checkbox" data-override="linear_override"><span></span></span></label>
+            <p class="ovr-note" id="ovrNote">Writes straight to DB123. Switches follow the PLC, so they also show changes made from the HMI.</p>
+          </div>
+        </section>
+
+        <section class="card" aria-label="Faults and quality">
+          <div class="card-h"><h2>Faults &amp; quality</h2><small id="fqPeriod">today</small></div>
+          <div class="card-b">
+            <div class="fq" id="fq"></div>
+          </div>
+        </section>
+
+        <section class="card" aria-label="Pallet">
+          <div class="card-h"><h2>Pallet</h2><small id="palletCount"></small></div>
+          <div class="card-b">
+            <div class="pallet" id="pallet"></div>
+            <div class="pallet-foot"><span id="palletState">—</span><span id="quarState"></span></div>
+          </div>
+        </section>
+
+        <section class="card" aria-label="Recent events">
+          <div class="card-h"><h2>Recent activity</h2><small>from the OEE log</small></div>
+          <div class="card-b"><ul class="feed" id="feed"><li><span></span><span></span><span class="x">Loading…</span></li></ul></div>
+        </section>
+      </aside>
+    </div>
+    <footer>Matrix TSL · Smart Factory 2 · <a href="/api/oee/summary?period=today" style="color:inherit">OEE API</a></footer>
+  </main>
+
+  <div class="toasts" id="toasts" aria-live="polite"></div>
+  <script src="/assets/js/line-overview.js"></script>
 </body>
 </html>
