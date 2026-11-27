@@ -12,64 +12,15 @@
     // Same theme key as the other pages (app-shell.js), applied before paint.
     document.documentElement.setAttribute('data-theme', localStorage.getItem('sf-template-theme') || 'dark');
   </script>
+  <link href="/assets/css/sf2-theme.css" rel="stylesheet" />
   <style>
-    @font-face { font-family: 'Plus Jakarta Sans'; font-weight: 300 700; font-display: swap;
-      src: url('/assets/fonts/PlusJakartaSans-latin.woff2') format('woff2'); }
-    @font-face { font-family: 'Material Icons'; font-weight: 400; font-display: block;
-      src: url('/assets/fonts/MaterialIcons-Regular.woff2') format('woff2'); }
-
-    :root {
-      --bg: #eef1f4; --surface: #ffffff; --surface-2: #f6f8fa; --line: #dde2e8;
-      --ink: #121a23; --ink-2: #4a5663; --ink-3: #7b8794;
-      --accent: #0b5cad;
-      --good: #0ca30c; --good-ink: #006300; --warn: #fab219; --warn-ink: #8a5a00;
-      --crit: #d03b3b; --stop: #7b8794; --off: #3a4450;
-      --steel: #50627a; --alu: #a3b1c2; --yellow: #e2b100; --purple: #7c4dc4; --metal: #2f3a47; --unknown: #b9c0c8;
-      --radius: 14px; --shadow: 0 1px 2px rgba(16,24,40,.06), 0 1px 3px rgba(16,24,40,.05);
-      --mono: ui-monospace, 'Cascadia Mono', 'Consolas', monospace;
-    }
-    [data-theme="dark"] {
-      --bg: #06111a; --surface: #0c1a25; --surface-2: #112331; --line: #1b3344;
-      --ink: #e6f1f7; --ink-2: #9fb6c6; --ink-3: #6c8698;
-      --accent: #22c3e6; --good: #2fd05a; --good-ink: #46dd6f; --warn-ink: #fbbf3a; --stop: #7f93a3; --off: #4b5f6e;
-      --metal: #7389a0; --unknown: #4f6372;
-      --shadow: 0 0 0 1px rgba(34,195,230,.04), 0 8px 24px rgba(0,0,0,.25);
-    }
-    [data-theme="dark"] body { background: radial-gradient(1200px 600px at 20% -10%, #0e2a3b 0%, transparent 60%), var(--bg); background-attachment: fixed; }
-    [data-theme="dark"] .ring #ringArc { filter: drop-shadow(0 0 6px rgba(34,195,230,.55)); }
-    [data-theme="dark"] .nav a.on { box-shadow: inset 0 -2px 0 var(--accent), 0 6px 14px -8px rgba(34,195,230,.7); }
     * { box-sizing: border-box; }
-    html, body { margin: 0; }
-    body { font-family: 'Plus Jakarta Sans', system-ui, sans-serif; background: var(--bg); color: var(--ink);
-      font-size: 14px; line-height: 1.45; -webkit-font-smoothing: antialiased; }
-    .mi { font-family: 'Material Icons'; font-weight: normal; font-style: normal; font-size: 20px; line-height: 1;
-      display: inline-block; text-transform: none; letter-spacing: normal; white-space: nowrap; direction: ltr;
-      -webkit-font-feature-settings: 'liga'; font-feature-settings: 'liga'; }
+    body { font-size: 14px; line-height: 1.45; }
     button { font: inherit; color: inherit; }
     .num { font-variant-numeric: tabular-nums; }
-
-    /* ---------- top bar ---------- */
-    .topbar { position: sticky; top: 0; z-index: 20; display: flex; align-items: center; gap: 18px;
-      padding: 10px 24px; background: var(--surface); border-bottom: 1px solid var(--line); }
-    .brand { display: flex; align-items: center; gap: 10px; text-decoration: none; color: var(--ink); flex: none; }
-    .brand img { height: 28px; }
-    [data-theme="dark"] .brand img { filter: brightness(0) invert(1); opacity: .9; }
-    .brand b { font-size: 15px; letter-spacing: -.01em; }
-    .brand span { color: var(--ink-3); font-weight: 500; }
-    .nav { display: flex; gap: 2px; overflow-x: auto; flex: 1; scrollbar-width: none; }
-    .nav a { display: flex; align-items: center; gap: 6px; padding: 7px 11px; border-radius: 8px; white-space: nowrap;
-      color: var(--ink-2); text-decoration: none; font-weight: 500; font-size: 13px; }
-    .nav a .mi { font-size: 17px; }
-    .nav a:hover { background: var(--surface-2); color: var(--ink); }
-    .nav a.on { background: var(--surface-2); color: var(--ink); box-shadow: inset 0 -2px 0 var(--accent); }
-    .top-right { display: flex; align-items: center; gap: 10px; flex: none; }
-    .link-pill { display: flex; align-items: center; gap: 7px; font-size: 12px; color: var(--ink-2);
-      padding: 5px 10px; border: 1px solid var(--line); border-radius: 999px; }
+    [data-theme="dark"] .ring #ringArc { filter: drop-shadow(0 0 6px rgba(34,195,230,.55)); }
     .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--stop); flex: none; }
     .dot.ok { background: var(--good); } .dot.warn { background: var(--warn); } .dot.bad { background: var(--crit); }
-    .icon-btn { width: 34px; height: 34px; border-radius: 9px; border: 1px solid var(--line); background: var(--surface);
-      display: grid; place-items: center; cursor: pointer; color: var(--ink-2); }
-    .icon-btn:hover { color: var(--ink); background: var(--surface-2); }
 
     /* ---------- layout ---------- */
     .page { max-width: 1480px; margin: 0 auto; padding: 22px 24px 40px; display: grid; gap: 18px; }
@@ -79,8 +30,6 @@
     .card-h small { color: var(--ink-3); font-size: 12px; }
     .card-b { padding: 14px 18px 18px; }
     .grid-main { display: grid; grid-template-columns: minmax(0, 65fr) minmax(320px, 35fr); gap: 18px; align-items: start; }
-    .topbar { min-height: 56px; padding-top: 0; padding-bottom: 0; }
-    .link-pill b { color: var(--ink); font-weight: 600; }
 
     /* ---------- subsystem matrix ---------- */
     .subs { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
@@ -274,12 +223,9 @@
   </style>
 </head>
 <body>
-  <header class="topbar">
-    <a class="brand" href="/index.html">
-      <img src="/assets/img/matrix2.png" alt="Matrix">
-      <b>Smart Factory 2 <span>· Line overview</span></b>
-    </a>
-    <nav class="nav" aria-label="Pages">
+  <header class="sf2-topbar">
+    <a class="sf2-brand" href="/index.html"><img src="/assets/img/matrix2.png" alt="Matrix"><b>Smart Factory 2 <span>&middot; Line overview</span></b></a>
+    <nav class="sf2-nav" aria-label="Pages">
       <a class="on" href="/index.html"><i class="mi">dashboard</i>Overview</a>
       <a href="/robot-arm.html"><i class="mi">precision_manufacturing</i>Robot Arm</a>
       <a href="/vision.html"><i class="mi">visibility</i>Vision</a>
@@ -288,12 +234,13 @@
       <a href="/rfid.html"><i class="mi">nfc</i>RFID</a>
       <a href="/edge-device-stats.html"><i class="mi">developer_board</i>Edge Device</a>
       <a href="/hotspot-status.html"><i class="mi">wifi</i>Hotspot</a>
+      <a href="/color-voting-test.html"><i class="mi">palette</i>Colour Test</a>
     </nav>
-    <div class="top-right">
-      <span class="link-pill" title="Machine state from the OEE logger"><i class="dot" id="lineDot"></i>Line <b id="lineText">—</b></span>
-      <span class="link-pill" title="Connection to the Raspberry Pi backend"><i class="dot" id="linkDot"></i>Backend <b id="linkText">…</b></span>
-      <span class="link-pill num" title="Last successful refresh"><i class="mi" style="font-size:15px">schedule</i><b id="lastRefresh">--:--:--</b></span>
-      <button class="icon-btn" id="themeBtn" type="button" aria-label="Toggle light/dark theme"><i class="mi" id="themeIcon">dark_mode</i></button>
+    <div class="sf2-right">
+      <span class="sf2-pill" title="Machine state from the OEE logger"><i class="sf2-dot" id="sf2LineDot"></i>Line <b id="sf2LineText">&mdash;</b></span>
+      <span class="sf2-pill sf2-opt" title="Connection to the Raspberry Pi backend"><i class="sf2-dot" id="sf2LinkDot"></i>Backend <b id="sf2LinkText">&hellip;</b></span>
+      <span class="sf2-pill sf2-opt" title="Last successful refresh"><i class="mi" style="font-size:15px">schedule</i><b id="sf2Refresh">--:--:--</b></span>
+      <button class="sf2-icon-btn" id="sf2ThemeBtn" type="button" aria-label="Toggle light/dark theme"><i class="mi" id="sf2ThemeIcon">dark_mode</i></button>
     </div>
   </header>
 
@@ -439,6 +386,7 @@
   </main>
 
   <div class="toasts" id="toasts" aria-live="polite"></div>
+  <script src="/assets/js/sf2-topbar.js"></script>
   <script src="/assets/js/line-overview.js"></script>
 </body>
 </html>

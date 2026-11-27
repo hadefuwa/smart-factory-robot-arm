@@ -78,18 +78,7 @@
     setTimeout(() => t.remove(), 3200);
   }
 
-  // ---------------------------------------------------------------- theme
-  function syncThemeIcon() {
-    $('themeIcon').textContent = document.documentElement.getAttribute('data-theme') === 'dark' ? 'light_mode' : 'dark_mode';
-  }
-  $('themeBtn').addEventListener('click', () => {
-    const next = document.documentElement.getAttribute('data-theme') === 'dark' ? 'light' : 'dark';
-    document.documentElement.setAttribute('data-theme', next);
-    localStorage.setItem('sf-template-theme', next);
-    syncThemeIcon();
-    renderChart();
-  });
-  syncThemeIcon();
+  window.addEventListener('sf2-theme', () => renderChart());
 
   // ---------------------------------------------------------------- static scaffolding
   $('track').innerHTML = SEQ.map((s, i) => `<i data-i="${i}" title="State ${i}: ${s[0]}"${i === 11 ? ' class="q"' : ''}></i>`).join('');
@@ -103,8 +92,6 @@
     $('stateTile').dataset.s = st;
     setText('stateIcon', meta.icon);
     setText('stateName', meta.label);
-    setText('lineText', meta.label);
-    $('lineDot').className = `dot ${st === 'running' ? 'ok' : st === 'idle' ? 'warn' : st === 'fault' ? 'bad' : ''}`;
     if (oee && oee.current_state_since) {
       setText('stateSince', `for ${dur(piNow() - oee.current_state_since)} · since ${clock(oee.current_state_since)}`);
     }
@@ -451,11 +438,8 @@
   function online(ok) {
     S.fails = ok ? 0 : S.fails + 1;
     const bad = S.fails >= 2;
-    $('linkDot').className = `dot ${bad ? 'bad' : 'ok'}`;
-    setText('linkText', bad ? 'Offline' : 'Online');
     $('banner').classList.toggle('show', bad);
     setText('bannerText', 'Lost contact with the Raspberry Pi backend – values below are stale.');
-    if (ok) setText('lastRefresh', new Date().toLocaleTimeString());
   }
   const keep = (p, f) => p.then(f).catch(() => {});
 

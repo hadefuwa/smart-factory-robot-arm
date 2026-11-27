@@ -1,6 +1,7 @@
 <!DOCTYPE html>
-<html lang="en" data-theme="light">
+<html lang="en" data-theme="dark">
 <head>
+  <script>document.documentElement.setAttribute('data-theme', localStorage.getItem('sf-template-theme') || 'dark');</script>
  <meta charset="utf-8" />
  <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate" />
  <meta http-equiv="Pragma" content="no-cache" />
@@ -17,6 +18,7 @@
  <!-- CSS Files -->
  <link href="/assets/css/matrix-ui-template.css" rel="stylesheet" />
  <link href="/assets/css/professional-theme.css" rel="stylesheet" />
+  <link href="/assets/css/sf2-theme.css" rel="stylesheet" />
  <style>
   .sf-vision-media-shell {
     position: relative;
@@ -482,63 +484,28 @@
 </head>
 <body class="dashboard-v2 sf-page-vision sf-subpage-v2">
   <div class="sf-shell sf-template-shell min-h-screen flex flex-col bg-base-100 text-base-content">
-    <header class="sf-topbar sf-template-headerbar navbar bg-base-200 px-4 border-b border-base-300">
-      <div class="sf-template-header-left flex-none flex items-center gap-2">
-        <button class="sf-icon-btn btn btn-ghost btn-sm btn-square" id="sfMenuToggle" type="button" aria-label="Open navigation">
-          <i class="material-icons">menu</i>
-        </button>
-        <a href="/index.html" class="sf-template-logo-link flex items-center gap-2">
-          <img src="/assets/img/matrix2.png" alt="Matrix Logo" class="h-8 w-auto" />
-          <span class="sf-brand-text">Smart Factory</span>
-        </a>
-      </div>
-      <div class="sf-template-header-center flex-1 flex justify-center">
-        <span class="sf-template-shell-title">Smart Factory 2</span>
-      </div>
-      <div class="sf-template-header-right flex-none flex items-center gap-4">
-        <button class="sf-theme-toggle" type="button" data-sf-theme-toggle aria-label="Toggle theme" title="Toggle theme">
-          <span class="sf-theme-toggle-icon-wrap">
-            <i class="material-icons sf-theme-icon-sun">light_mode</i>
-            <i class="material-icons sf-theme-icon-moon">dark_mode</i>
-          </span>
-        </button>
-      </div>
-    </header>
+  <header class="sf2-topbar">
+    <a class="sf2-brand" href="/index.html"><img src="/assets/img/matrix2.png" alt="Matrix"><b>Smart Factory 2 <span>&middot; Vision (PoE)</span></b></a>
+    <nav class="sf2-nav" aria-label="Pages">
+      <a href="/index.html"><i class="mi">dashboard</i>Overview</a>
+      <a href="/robot-arm.html"><i class="mi">precision_manufacturing</i>Robot Arm</a>
+      <a class="on" href="/vision.html"><i class="mi">visibility</i>Vision</a>
+      <a href="/plc-setup.html"><i class="mi">memory</i>PLC</a>
+      <a href="/io-link.html"><i class="mi">settings_input_component</i>IO-Link</a>
+      <a href="/rfid.html"><i class="mi">nfc</i>RFID</a>
+      <a href="/edge-device-stats.html"><i class="mi">developer_board</i>Edge Device</a>
+      <a href="/hotspot-status.html"><i class="mi">wifi</i>Hotspot</a>
+      <a href="/color-voting-test.html"><i class="mi">palette</i>Colour Test</a>
+    </nav>
+    <div class="sf2-right">
+      <span class="sf2-pill" title="Machine state from the OEE logger"><i class="sf2-dot" id="sf2LineDot"></i>Line <b id="sf2LineText">&mdash;</b></span>
+      <span class="sf2-pill sf2-opt" title="Connection to the Raspberry Pi backend"><i class="sf2-dot" id="sf2LinkDot"></i>Backend <b id="sf2LinkText">&hellip;</b></span>
+      <span class="sf2-pill sf2-opt" title="Last successful refresh"><i class="mi" style="font-size:15px">schedule</i><b id="sf2Refresh">--:--:--</b></span>
+      <button class="sf2-icon-btn" id="sf2ThemeBtn" type="button" aria-label="Toggle light/dark theme"><i class="mi" id="sf2ThemeIcon">dark_mode</i></button>
+    </div>
+  </header>
 
     <div class="sf-template-body flex flex-1 bg-base-100 relative">
-      <div class="sf-backdrop fixed inset-0 bg-black/50 z-40 hidden transition-opacity duration-300 md:hidden" id="sfBackdrop"></div>
-
-      <aside class="sf-sidebar sf-template-sidebar fixed md:static inset-y-0 left-0 z-50 w-72 border-r border-base-300 bg-base-200 transition-all duration-300 ease-in-out transform -translate-x-full md:translate-x-0 md:block flex flex-col overflow-hidden" id="sfSidebar">
-        <div class="sf-template-sidebar-head flex items-start justify-between gap-3 p-4 border-b border-base-300 flex-shrink-0">
-          <div>
-            <p class="sf-template-sidebar-kicker">Workspace</p>
-            <strong>Smart Factory</strong>
-          </div>
-          <div class="sf-template-sidebar-actions flex items-center gap-2">
-            <button class="sf-icon-btn sf-mobile-only btn btn-ghost btn-sm btn-square md:hidden" id="sfSidebarClose" type="button" aria-label="Close navigation">
-              <i class="material-icons">close</i>
-            </button>
-            <button class="sf-icon-btn sf-desktop-only btn btn-ghost btn-sm btn-square hidden md:inline-flex" id="sfCollapseBtn" type="button" aria-label="Toggle sidebar width">
-              <i class="material-icons">left_panel_open</i>
-            </button>
-          </div>
-        </div>
-        <nav class="sf-nav sf-template-nav flex-1 overflow-y-auto overscroll-contain p-4" aria-label="Primary navigation">
-          <ul class="sf-template-menu menu gap-1" id="sidebar-menu">
-            <li class="sf-menu-title"><span>Production</span></li>
-              <li><a class="sf-nav-item flex items-center gap-3 rounded-lg" href="/index.html"><i class="material-icons">dashboard</i><span class="sf-nav-text">Dashboard</span></a></li>
-              <li><a class="sf-nav-item flex items-center gap-3 rounded-lg" href="/robot-arm.html"><i class="material-icons">precision_manufacturing</i><span class="sf-nav-text">Robot Arm</span></a></li>
-              <li><a class="sf-nav-item active flex items-center gap-3 rounded-lg" href="/vision.html"><i class="material-icons">visibility</i><span class="sf-nav-text">Vision System</span></a></li>
-              <li><a class="sf-nav-item flex items-center gap-3 rounded-lg" href="/rfid.html"><i class="material-icons">nfc</i><span class="sf-nav-text">RFID Tracking</span></a></li>
-              <li><a class="sf-nav-item flex items-center gap-3 rounded-lg" href="/plc-setup.html"><i class="material-icons">analytics</i><span class="sf-nav-text">PLC Setup</span></a></li>
-              <li><a class="sf-nav-item flex items-center gap-3 rounded-lg" href="/io-link.html"><i class="material-icons">settings_input_component</i><span class="sf-nav-text">IO-Link Master</span></a></li>
-              <li><a class="sf-nav-item flex items-center gap-3 rounded-lg" href="/edge-device-stats.html"><i class="material-icons">memory</i><span class="sf-nav-text">Edge Device Stats</span></a></li>
-            <li class="sf-menu-title sf-menu-gap"><span>Utilities</span></li>
-              <li><a class="sf-nav-item flex items-center gap-3 rounded-lg" href="/hotspot-status.html"><i class="material-icons">wifi</i><span class="sf-nav-text">Hotspot Status</span></a></li>
-              <li><a class="sf-nav-item flex items-center gap-3 rounded-lg" href="/color-voting-test.html"><i class="material-icons">palette</i><span class="sf-nav-text">Color Voting Test</span></a></li>
-          </ul>
-        </nav>
-      </aside>
 
       <div class="sf-main">
         <div class="sf-template-pagehead">
@@ -800,6 +767,7 @@
 
   <!-- Scripts -->
   <script src="/assets/js/app-shell.js"></script>
+  <script src="/assets/js/sf2-topbar.js"></script>
 
   <script>
     const API_BASE = window.location.origin;
