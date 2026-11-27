@@ -1989,17 +1989,22 @@ def plc_auto_backend_tick():
                         queue_invalid_target(ik_failed)
                     except Exception:
                         pass
+                    # The bridge's own reason, so a failed move (e.g. an Invalid Target) can be
+                    # told apart: a real unreachable target vs the bridge not being ready.
+                    resp_msg = str(response.get('message') or response.get('error') or '')[:200]
                     if via_home:
                         log_event('auto_move', 'move_sent',
                                   f'routing via waypoint ({x},{y},{z}) en route to final ({x_final},{y_final},{z_final})',
-                                  severity=SEVERITY_INFO,
+                                  severity=SEVERITY_INFO if succeeded else SEVERITY_WARN,
                                   x=x, y=y, z=z, x_final=x_final, y_final=y_final, z_final=z_final,
-                                  speed=speed, response_type=resp_type, via_home=True)
+                                  speed=speed, response_type=resp_type, response_message=resp_msg,
+                                  invalid_target=ik_failed, via_home=True)
                     else:
                         log_event('auto_move', 'move_sent',
                                   f'sent target x={x} y={y} z={z}',
-                                  severity=SEVERITY_INFO,
-                                  x=x, y=y, z=z, speed=speed, response_type=resp_type)
+                                  severity=SEVERITY_INFO if succeeded else SEVERITY_WARN,
+                                  x=x, y=y, z=z, speed=speed, response_type=resp_type,
+                                  response_message=resp_msg, invalid_target=ik_failed)
                 except Exception as e:
                     plc_auto_backend_state['active_target_key'] = None
                     plc_auto_backend_state['active_target_set_at'] = 0.0

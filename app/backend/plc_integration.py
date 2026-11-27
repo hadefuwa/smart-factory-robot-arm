@@ -79,8 +79,17 @@ def init_plc_worker(
 
     plc_worker.start()
 
+    # Invalid_Target is cleared by a 30 s timer in this process. If the app restarts inside
+    # those 30 s the timer dies and the bit stays TRUE in DB125 for ever (seen 2026-11-27
+    # 09:18: a restart left the HMI alarm on). So clear it on start, and on a PLC reconnect
+    # unless a real Invalid_Target is still inside its 30 s.
+    _write_invalid_target_bit(False)
+
     # On PLC reconnect, re-flush robot arm status so DB125 is not left at zeros
     def _on_plc_reconnect():
+        with _invalid_target_lock:
+            if _invalid_target_timer is None:
+                _write_invalid_target_bit(False)
         try:
             provider = getattr(plc_worker, 'robot_connected_provider', None)
             arm_connected = bool(provider()) if callable(provider) else False
@@ -242,7 +251,10 @@ def queue_plunger_active(active: bool):
 
 def _clear_invalid_target():
     """Timer callback — clear the Invalid_Target bit after auto-reset delay."""
+    global _invalid_target_timer
     logger.info("Invalid_Target auto-reset (30 s elapsed)")
+    with _invalid_target_lock:
+        _invalid_target_timer = None
     _write_invalid_target_bit(False)
 
 
