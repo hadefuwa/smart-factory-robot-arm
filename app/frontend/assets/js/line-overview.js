@@ -44,7 +44,7 @@
 
   const S = {
     period: 'today', db: null, io: null, oee: null, plc: null, cam: null, arm: null, armPose: null,
-    edge: null, iol: null, trend: null, lastSeq: 0, feed: [], fails: 0,
+    edge: null, iol: null, trend: null, lastSeq: 0, feed: [], fails: 0, skew: 0,
   };
 
   // ---------------------------------------------------------------- helpers
@@ -56,6 +56,8 @@
   const post = (url, body) => getJSON(url, {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}),
   });
+  // Pi time (s). The browser's clock may differ from the Pi's (PLC-synced) clock.
+  const piNow = () => Date.now() / 1000 + S.skew;
   const pct = (v) => (v == null ? '–' : `${(v * 100).toFixed(1)}%`);
   const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
   const clock = (ts) => new Date(ts * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
@@ -104,7 +106,7 @@
     setText('lineText', meta.label);
     $('lineDot').className = `dot ${st === 'running' ? 'ok' : st === 'idle' ? 'warn' : st === 'fault' ? 'bad' : ''}`;
     if (oee && oee.current_state_since) {
-      setText('stateSince', `for ${dur(Date.now() / 1000 - oee.current_state_since)} · since ${clock(oee.current_state_since)}`);
+      setText('stateSince', `for ${dur(piNow() - oee.current_state_since)} · since ${clock(oee.current_state_since)}`);
     }
 
     let why = '';
@@ -113,7 +115,7 @@
     else if (db && db.pallet_full) why = 'Pallet full – press Confirm reset to start a new batch';
     else if (db && db.system_active_fault) why = 'PLC reports an active fault';
     else if (db && db.gantry_home_error) why = 'Gantry homing error';
-    setText('stateWhy', why);
+    setText('stateWhy', st === 'running' ? '' : why);
 
     const cur = db ? Number(db.system_state) : null;
     if (cur != null && SEQ[cur]) {
@@ -171,7 +173,7 @@
     const cam = S.cam;
     if (!cam) cards.push(sub('visibility', 'Vision', 'off', 'NO DATA', '—'));
     else {
-      const age = cam.last_frame_time ? Date.now() / 1000 - cam.last_frame_time : null;
+      const age = cam.last_frame_time ? piNow() - cam.last_frame_time : null;
       const res = cam.resolution ? `${cam.resolution.width}×${cam.resolution.height}` : '';
       if (!cam.connected) cards.push(sub('visibility', 'Vision', 'bad', 'NO CAMERA', 'camera not connected'));
       else if (age == null || age > 5) cards.push(sub('visibility', 'Vision', 'warn', 'NO FRAMES', `${res} · last frame ${age == null ? 'never' : dur(age) + ' ago'}`));
@@ -237,6 +239,7 @@
     setText('oeeVal', o.oee == null ? '–' : `${Math.round(o.oee * 100)}%`);
     const C = 2 * Math.PI * 52;
     $('ringArc').setAttribute('stroke-dasharray', `${(o.oee || 0) * C} ${C}`);
+    $('ringArc').style.opacity = o.oee ? 1 : 0;
     setText('fA', pct(o.availability)); setBar('bA', o.availability);
     setText('fP', pct(o.performance)); setBar('bP', o.performance);
     setText('fQ', pct(o.quality)); setBar('bQ', o.quality);
@@ -466,7 +469,7 @@
   }
   async function medium() {        // 2 s: OEE + subsystems
     await Promise.allSettled([
-      keep(getJSON(`/api/oee/summary?period=${S.period}`), (d) => { if (d.success) S.oee = d; }),
+      keep(getJSON(`/api/oee/summary?period=${S.period}`), (d) => { if (d.success) { S.oee = d; S.skew = d.generated_at - Date.now() / 1000; } }),
       keep(getJSON('/api/plc/status'), (d) => { S.plc = d; }),
       keep(getJSON('/api/camera/status'), (d) => { S.cam = d; }),
       keep(getJSON('/api/robot-arm/status'), (d) => { S.arm = d; }),
