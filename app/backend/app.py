@@ -3832,6 +3832,9 @@ _ROBOT_ARM_EXPECTED_RESPONSE_TYPES = {
     'toolReadAdc': {'toolAdc'},
     'toolGetStatus': {'toolStatus'},
     'toolGetPwmState': {'toolPwmState'},
+    # Vacuum plunger pump + valve. Without this entry the first broadcast ('status') was taken as
+    # the reply, so the PLC End_Effector looked refused with the plunger fitted (2026-11-30).
+    'toolSetPwm': {'success'},
     'writeServoEepromRaw': {'success'},
     'toolSetServoEnabledAndAngle': {'success'},
     'toolSetServoEnabled': {'success'},
