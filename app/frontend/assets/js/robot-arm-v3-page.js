@@ -3153,9 +3153,71 @@
     document.querySelector('.ra-tab[data-tab="protection"]').addEventListener('click', function () { readAll(true); });
   }
 
+  // Vacuum plunger (end tool type 1): the same pump / valve values the PLC End_Effector bit uses
+  // (backend plc_end_effector.py: pump PWM1 duty 80, valve PWM2 duty 255).
+  function initPlunger() {
+    if (!el('plOnBtn')) return;
+    var PUMP_DUTY = 80, VALVE_DUTY = 255, busy = false;
+    function msg(t, err) {
+      var m = el('plMsg');
+      if (m) { m.textContent = t; m.style.color = err ? 'var(--status-error, #e55)' : 'var(--text-muted)'; }
+    }
+    function bridge(r) { return (r && r.bridge_response) || r || {}; }
+    async function readTool() {
+      try {
+        var t = bridge(await cmd({ command: 'getEndTool' }));
+        var name = t.present ? ((t.tool && t.tool.label) || ('type ' + t.toolTypeId)) : 'none detected';
+        el('plTool').textContent = name + (t.present && t.toolTypeId !== 1 ? ' (not the plunger)' : '');
+        return t.present ? t.toolTypeId : 0;
+      } catch (e) { el('plTool').textContent = 'unknown (' + e.message + ')'; return null; }
+    }
+    async function setVacuum(on) {
+      var type = await readTool();
+      if (type !== null && type !== 1) { msg('The plunger head is not fitted', true); return; }
+      try {
+        var b = bridge(await cmd(on
+          ? { command: 'toolSetPwm', pwm1Duty: PUMP_DUTY, pwm2Duty: VALVE_DUTY, enable1: true, enable2: true }
+          : { command: 'toolSetPwm', pwm1Duty: 0, pwm2Duty: 0, enable1: false, enable2: false }));
+        if (b.type !== 'success') { msg((b.message || b.type || 'Plunger command failed'), true); return; }
+        msg(on ? 'Vacuum on' : 'Released');
+        poll();
+      } catch (e) { msg('Plunger command failed: ' + e.message, true); }
+    }
+    el('plOnBtn').addEventListener('click', function () { setVacuum(true); });
+    el('plOffBtn').addEventListener('click', function () { setVacuum(false); });
+
+    function active() {
+      var p = el('tab-gripper');
+      return p && p.classList.contains('active') && !document.hidden && el('plLiveOn').checked;
+    }
+    async function poll() {
+      if (busy) return;
+      busy = true;
+      try {
+        var s = bridge(await cmd({ command: 'toolGetPwmState' }));
+        if (s.type === 'toolPwmState') {
+          el('plPump').textContent = (s.pwmControl & 1 ? 'ON' : 'off') + '  (duty ' + s.pwm1Duty + ')';
+          el('plValve').textContent = (s.pwmControl & 2 ? 'ON' : 'off') + '  (duty ' + s.pwm2Duty + ')';
+        } else {
+          el('plPump').textContent = el('plValve').textContent = s.message || '--';
+        }
+        var c = bridge(await cmd({ command: 'toolReadCurrents' }));
+        el('plPumpI').textContent = c.type === 'toolCurrents' ? c.pwm1CurrentRaw : '--';
+        el('plValveI').textContent = c.type === 'toolCurrents' ? c.pwm2CurrentRaw : '--';
+      } catch (e) {
+        el('plPump').textContent = 'read failed: ' + e.message;
+      } finally { busy = false; }
+    }
+    readTool();
+    setInterval(function () { if (active()) poll(); }, 1000);
+    var tab = document.querySelector('.ra-tab[data-tab="gripper"]');
+    if (tab) tab.addEventListener('click', function () { readTool(); poll(); });
+  }
+
   function init() {
     initProtection();
     initGripper();
+    initPlunger();
     initTabs();
     bindEvents();
     initXyzGraphCanvas();

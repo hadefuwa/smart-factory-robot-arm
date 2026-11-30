@@ -932,6 +932,8 @@
               <div style="font-size:0.75rem;color:var(--text-muted);margin-top:0.3rem">Saved on the Pi when you let go. Applies to the next move, including Cycle All. A faster turn can trip J6's overload torque.</div>
             </div>
           </div>
+          <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(420px,1fr));gap:1rem;align-items:start">
+          <div style="min-width:0">
           <div class="ra-section">
             <div class="ra-section-title">Gripper (end-tool servo)</div>
             <div class="ctrl-row">
@@ -982,6 +984,35 @@
             <div style="font-size:0.8rem;color:var(--text-muted);margin-top:0.6rem">Servo current (raw)</div>
             <canvas id="gripLiveCanvas" style="width:100%;max-width:760px;height:170px;display:block;margin-top:0.2rem"></canvas>
             <div style="font-size:0.8rem;color:var(--text-muted);margin-top:0.3rem">Last 30 s of the commanded angle (0 to 180&deg;; a hobby servo reports no real position) and the servo current (raw counts, 2000 = full scale), read about twice a second while this tab is open. Idle is about 95. Repeated spikes to full scale mean the servo is stalling or hunting: press Servo Off and check the Open and Closed angles.</div>
+          </div>
+          </div>
+
+          <!-- Vacuum plunger (end tool type 1): pump on PWM1, valve on PWM2 -->
+          <div style="min-width:0">
+          <div class="ra-section">
+            <div class="ra-section-title">Vacuum plunger (end tool)</div>
+            <div style="font-size:0.85rem;margin-bottom:0.6rem">Fitted tool: <strong id="plTool">--</strong></div>
+            <div class="ctrl-row">
+              <button class="ra-btn ra-btn-primary" id="plOnBtn"><i class="material-icons" style="font-size:16px">compress</i> Vacuum On</button>
+              <button class="ra-btn ra-btn-warning" id="plOffBtn"><i class="material-icons" style="font-size:16px">air</i> Release</button>
+            </div>
+            <div style="font-size:0.8rem;color:var(--text-muted)">Vacuum On = pump on (PWM1, duty 80) and valve on (PWM2, duty 255); Release = both off. The PLC's End_Effector bit does exactly the same (TRUE = vacuum on). Only works with the plunger head fitted.</div>
+            <div id="plMsg" style="font-size:0.85rem;margin-top:0.5rem"></div>
+          </div>
+          <div class="ra-section">
+            <div class="ra-section-title">Live pump and valve</div>
+            <div class="ctrl-row" style="align-items:center">
+              <label style="display:flex;align-items:center;gap:0.3rem"><input type="checkbox" id="plLiveOn" checked> Live</label>
+            </div>
+            <table style="font-size:0.85rem;border-collapse:collapse">
+              <tr><td style="padding:0.2rem 1rem 0.2rem 0;color:var(--text-muted)">Pump (PWM1)</td><td><strong id="plPump">--</strong></td></tr>
+              <tr><td style="padding:0.2rem 1rem 0.2rem 0;color:var(--text-muted)">Valve (PWM2)</td><td><strong id="plValve">--</strong></td></tr>
+              <tr><td style="padding:0.2rem 1rem 0.2rem 0;color:var(--text-muted)">Pump current (raw)</td><td id="plPumpI">--</td></tr>
+              <tr><td style="padding:0.2rem 1rem 0.2rem 0;color:var(--text-muted)">Valve current (raw)</td><td id="plValveI">--</td></tr>
+            </table>
+            <div style="font-size:0.8rem;color:var(--text-muted);margin-top:0.5rem">Read from the end tool about once a second while this tab is open. Duty 0 to 255; an output only runs when it is also enabled.</div>
+          </div>
+          </div>
           </div>
         </div>
 
