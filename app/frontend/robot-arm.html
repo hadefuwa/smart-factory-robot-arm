@@ -250,10 +250,15 @@
     .mode-btn { display:flex; align-items:center; gap:0.35rem; padding:0.4rem 0.9rem; border-radius:999px; border:1px solid var(--border-input); background:var(--bg-input); color:var(--text-primary); font-size:0.82rem; font-weight:700; cursor:pointer; }
     .mode-btn .material-icons { font-size:16px; }
     .mode-btn:disabled { opacity:0.5; cursor:not-allowed; }
-    .mode-btn.active { color:#fff; border-color:transparent; }
-    .mode-btn[data-mode="plc"].active { background:#01b574; }
-    .mode-btn[data-mode="manual"].active { background:#ffa726; }
-    .mode-btn[data-mode="program"].active { background:#ab47bc; }
+    .mode-btn { --mc: var(--accent, #22c3e6); transition: background .15s, border-color .15s, box-shadow .15s; }
+    .mode-btn[data-mode="plc"] { --mc: var(--accent, #22c3e6); }
+    .mode-btn[data-mode="manual"] { --mc: var(--warn, #fab219); }
+    .mode-btn[data-mode="program"] { --mc: #a78bfa; }
+    .mode-btn:not(:disabled):hover { border-color: var(--mc); }
+    .mode-btn.active { color: var(--ink, var(--text-primary)); border-color: var(--mc);
+      background: color-mix(in srgb, var(--mc) 22%, transparent);
+      box-shadow: 0 0 0 1px var(--mc) inset, 0 0 14px color-mix(in srgb, var(--mc) 35%, transparent); }
+    .mode-btn.active .material-icons { color: var(--mc); }
     .mode-note { font-size:0.78rem; color:var(--text-secondary); margin-left:0.3rem; }
     .prog-banner { display:none; margin-bottom:0.7rem; padding:0.5rem 0.8rem; border-radius:8px; font-size:0.8rem; background:rgba(255,167,38,0.15); border:1px solid #ffa726; color:var(--text-primary); }
     body:not(.mode-program) .prog-banner { display:block; }
