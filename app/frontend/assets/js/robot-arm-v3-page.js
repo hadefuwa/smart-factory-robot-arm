@@ -3154,10 +3154,10 @@
   }
 
   // Vacuum plunger (end tool type 1): the same pump / valve values the PLC End_Effector bit uses
-  // (backend plc_end_effector.py: pump PWM1 duty 80, valve PWM2 duty 255).
+  // (backend plc_end_effector.py: pump PWM1 duty 255, valve PWM2 duty 255).
   function initPlunger() {
     if (!el('plOnBtn')) return;
-    var PUMP_DUTY = 80, VALVE_DUTY = 255, busy = false;
+    var PUMP_DUTY = 255, VALVE_DUTY = 255, busy = false;
     function msg(t, err) {
       var m = el('plMsg');
       if (m) { m.textContent = t; m.style.color = err ? 'var(--status-error, #e55)' : 'var(--text-muted)'; }

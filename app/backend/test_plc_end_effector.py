@@ -23,7 +23,7 @@ class PlanTests(unittest.TestCase):
     def test_vacuum_hold_is_pump_and_valve_on(self):
         c, = ee.plan_commands(ee.TOOL_VACUUM, True)
         self.assertEqual((c['command'], c['pwm1Duty'], c['pwm2Duty'], c['enable1'], c['enable2']),
-                         ('toolSetPwm', 80, 255, True, True))
+                         ('toolSetPwm', 255, 255, True, True))
 
     def test_vacuum_release_is_everything_off(self):
         c, = ee.plan_commands(ee.TOOL_VACUUM, False)

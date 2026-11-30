@@ -23,8 +23,9 @@ TOOL_VACUUM = 1
 TOOL_GRIPPER = 2
 TOOL_PEN = 3
 
-# The pendant drives the pump as PWM1 at duty 80 and the valve as PWM2 at duty 255.
-VACUUM_PUMP_DUTY = 80
+# Pump on PWM1, valve on PWM2, both at full duty (255). The pendant used pump duty 80, which was
+# too weak to hold a cube (owner, 2026-11-30).
+VACUUM_PUMP_DUTY = 255
 VACUUM_VALVE_DUTY = 255
 
 TOOL_NAMES = {TOOL_UNASSIGNED: 'unassigned', TOOL_VACUUM: 'vacuum plunger',
