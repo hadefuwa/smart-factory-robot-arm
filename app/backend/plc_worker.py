@@ -1375,8 +1375,12 @@ class PLCWorker:
         """Read DB128 Sequence_Flags (worker thread only). A failure (e.g. the DB is not on the
         PLC yet) marks it unavailable and backs off SEQ_FLAGS_RETRY_S; it never drops the
         connection or affects the main DB reads."""
+        snap7_log = logging.getLogger('snap7.common')
+        was_disabled = snap7_log.disabled
+        snap7_log.disabled = True       # snap7 logs every failed read at ERROR; we log once below
         try:
             data = self.client.db_read(SEQ_FLAGS_DB, 0, SEQ_FLAGS_BYTES)
+            snap7_log.disabled = was_disabled
             flags = {name: bool(get_bool(data, byte, bit)) for name, (byte, bit) in SEQ_FLAG_BITS.items()}
             if not self.seq_flags_cache.get('available'):
                 logger.info(f"DB{SEQ_FLAGS_DB} Sequence_Flags found; reading every {SEQ_FLAGS_READ_INTERVAL_S}s")
@@ -1384,6 +1388,7 @@ class PLCWorker:
                                     'timestamp': time.time(), 'error': None}
             self._seq_flags_next = time.monotonic() + SEQ_FLAGS_READ_INTERVAL_S
         except Exception as e:
+            snap7_log.disabled = was_disabled
             if self.seq_flags_cache.get('available') or self.seq_flags_cache.get('error') is None:
                 logger.info(f"DB{SEQ_FLAGS_DB} Sequence_Flags not readable ({e}); retrying every {SEQ_FLAGS_RETRY_S:.0f}s")
             self.seq_flags_cache = {'available': False, 'flags': {},
