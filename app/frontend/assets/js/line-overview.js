@@ -1,7 +1,8 @@
 /* Smart Factory 2 – line overview (index.html).
  *
  * Read-only polling of the Pi backend plus five operator writes:
- *   HMI Start / Stop / Reset / Confirm reset  -> 400 ms pulse on the DB123 bit (as the HMI does)
+ *   HMI Start / Stop / Fault reset / System reset / Confirm reset -> 400 ms pulse on the DB123 bit
+ *                                                (as the HMI does; System reset asks to confirm)
  *   Robot arm stop                            -> POST /api/robot-arm/stop (stopAll, no motion)
  *   Conveyor / linear overrides               -> DB123 write-bit, locked while the line is running
  *
@@ -12,22 +13,35 @@
   const $ = (id) => document.getElementById(id);
   const PULSE_MS = 400;
 
-  // FB19 sequence (Software/PLC Programming/FB19 - Sequence.md)
+  // Sequence_V2 (FB21) states, since 2026-12-01 (Software/PLC Programming/FB19 - Sequence.md).
+  // Main path 0–14, then 19 at the end of a batch; side branches: 15–18 quarantine / inspection,
+  // 20–21 a failed cube back to the hopper.
   const SEQ = [
     ['Reset', 'Clean slate – waiting for Start'],
     ['Dump hopper', 'Linear actuator tips a batch onto conveyor 1'],
-    ['Gantry home', 'Gantry returning to position 1'],
-    ['Call for camera', 'Waiting for a cube at the camera to classify'],
-    ['Vacuum', 'Plunger down, vacuum on'],
-    ['Pick up cube', 'Plunger raising the gripped cube'],
-    ['Move gantry', 'Carrying the cube to conveyor 2'],
-    ['Drop cube', 'Releasing onto conveyor 2'],
+    ['Gantry home', 'Gantry to position 1, waiting for a cube'],
+    ['Camera', 'Classifying the cube: yellow, purple or metal'],
+    ['Vacuum on', 'Plunger down, vacuum on'],
+    ['Pick cube', 'Plunger raising the gripped cube'],
+    ['Gantry to conveyor 2', 'Carrying the cube to conveyor 2'],
+    ['Drop on conveyor 2', 'Releasing onto conveyor 2'],
     ['Material detect', 'IO-Link inductive sensor: steel or aluminium'],
-    ['Call robot arm', 'Robot collects the cube at the end of conveyor 2'],
-    ['Pallet placement', 'Placing the cube in its pallet bay'],
-    ['Quarantine', 'Waiting for the operator pass / fail on the HMI'],
-    ['Next cube?', 'Loop decision – next cube or new batch'],
+    ['Inspect or sort?', '5th / 10th cube or camera fault goes for inspection'],
+    ['Robot to pickup', 'Robot goes to the end of conveyor 2'],
+    ['Grip cube', 'End effector on, cube held'],
+    ['Robot to pallet', 'Carrying the cube to its pallet bay'],
+    ['Drop in pallet bay', 'End effector off, cube in its bay'],
+    ['Cube finished', 'Flags cleared, robot home – next cube or batch complete'],
+    ['Robot to quarantine', 'Carrying the cube to the quarantine zone'],
+    ['Wait for inspection', 'Waiting for the operator pass / fail on the HMI'],
+    ['Pass: re-grip', 'Passed – picking the cube up again for its pallet bay'],
+    ['Fail: re-grip', 'Failed – picking the cube up again for the hopper'],
+    ['Batch complete', 'Pallet full – press Confirm reset to start a new batch'],
+    ['Robot to hopper', 'Carrying the failed cube back to the hopper'],
+    ['Drop in hopper', 'End effector off, cube back in the hopper'],
   ];
+  const SIDE = [15, 16, 17, 18, 20, 21];   // drawn as side branches (not part of the main run)
+  const BRANCH_FROM = 11;                  // the branches leave the main path after Grip cube
   const STATE_META = {
     running: { label: 'Running', icon: 'play_circle' },
     idle: { label: 'Idle', icon: 'hourglass_empty' },
@@ -81,7 +95,7 @@
   window.addEventListener('sf2-theme', () => renderChart());
 
   // ---------------------------------------------------------------- static scaffolding
-  $('track').innerHTML = SEQ.map((s, i) => `<i data-i="${i}" title="State ${i}: ${s[0]}"${i === 11 ? ' class="q"' : ''}></i>`).join('');
+  $('track').innerHTML = SEQ.map((s, i) => `<i data-i="${i}" title="State ${i}: ${s[0]}"${SIDE.includes(i) ? ' class="q"' : ''}></i>`).join('');
   $('trackLbls').innerHTML = SEQ.map((_, i) => `<span>${i}</span>`).join('');
 
   // ---------------------------------------------------------------- line status
@@ -112,11 +126,19 @@
     } else {
       setText('seqNo', 'State –'); setText('seqName', db ? `Unknown state ${db.system_state}` : '—'); setText('seqDesc', '');
     }
+    const inBranch = cur != null && SIDE.includes(cur);
     $('track').querySelectorAll('i').forEach((el) => {
       const i = Number(el.dataset.i);
-      let done = cur != null && i < cur && cur > 0;
-      if (i === 11 && cur !== 11) done = false;        // quarantine is a side branch
-      if (i === 10 && cur === 11) done = false;
+      let done = false;
+      if (cur != null && cur > 0) {
+        if (inBranch) {
+          // main path done up to Grip cube; earlier branch steps done
+          done = SIDE.includes(i) ? SIDE.indexOf(i) < SIDE.indexOf(cur) : i <= BRANCH_FROM;
+          if ((cur === 18 || cur > 19) && i === 17) done = false;   // fail path skips Pass: re-grip
+        } else {
+          done = !SIDE.includes(i) && i < cur;
+        }
+      }
       el.classList.toggle('done', done);
       el.classList.toggle('now', i === cur);
     });

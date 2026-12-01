@@ -77,6 +77,11 @@ html[data-theme="dark"] .sf2-nav a.on { box-shadow: inset 0 -2px 0 var(--accent)
 @media (max-width: 1680px) { .sf2-pill.sf2-opt { display: none; } }
 @media (max-width: 1100px) { .sf2-brand span { display: none; } }
 @media (max-width: 700px) { .sf2-pill { display: none; } .sf2-topbar { gap: 10px; padding: 0 12px; } }
+/* Not enough room for every tab on one line: sf2-topbar.js adds .sf2-wrap, the tabs move to
+   their own full-width row below the logo and badges, and wrap, so none are hidden. */
+.sf2-topbar.sf2-wrap { flex-wrap: wrap; row-gap: 4px; padding-top: 8px; padding-bottom: 6px; }
+.sf2-topbar.sf2-wrap .sf2-right { margin-left: auto; }
+.sf2-topbar.sf2-wrap .sf2-nav { order: 3; flex: 1 1 100%; flex-wrap: wrap; overflow: visible; }
 
 /* ------------------------------------------------------------------ 3. legacy pages */
 /* professional-theme.css variables */
