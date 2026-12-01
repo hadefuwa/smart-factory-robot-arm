@@ -77,10 +77,31 @@ RAW_ANALOG_NAMES = {
     'IW66': 'AnalogIn_1',
 }
 
+# DB128 "Sequence_Flags" (added to the PLC 2026-12-01, standard access): the cube results the
+# sequence (FB21 Sequence_V2) shares with the rest of the machine. Read-only for the Pi.
+# Optional: until the PLC download that adds it, the read fails and is retried every
+# SEQ_FLAGS_RETRY_S without touching the main DB reads.
+SEQ_FLAGS_DB = 128
+SEQ_FLAGS_BYTES = 2
+SEQ_FLAG_BITS = {                      # name -> (byte, bit), TIA's packing for 9 Bools
+    'yellow_cube': (0, 0),
+    'purple_cube': (0, 1),
+    'metal_cube': (0, 2),
+    'skip_camera': (0, 3),
+    'steel_cube_detected': (0, 4),
+    'alluminium_cube_detected': (0, 5),
+    'yellow_cube_detected': (0, 6),
+    'purple_cube_detected': (0, 7),
+    'cube_dropped': (1, 0),
+}
+SEQ_FLAGS_READ_INTERVAL_S = 0.5
+SEQ_FLAGS_RETRY_S = 10.0
+
 MAIN_DB_DEFAULTS = {
     'hmi_start': {'byte': 0, 'bit': 0, 'kind': 'bool'},
     'hmi_stop': {'byte': 0, 'bit': 1, 'kind': 'bool'},
     'hmi_reset': {'byte': 0, 'bit': 2, 'kind': 'bool'},
+    'fault_reset': {'byte': 0, 'bit': 3, 'kind': 'bool'},   # HMI.Buttons.Fault_Reset (2026-12-01): clears faults only
     'material_type': {'byte': 2, 'kind': 'int'},
     'quarantined_count': {'byte': 4, 'kind': 'int'},
     'defect_count': {'byte': 6, 'kind': 'int'},
@@ -338,6 +359,15 @@ class PLCWorker:
             'timestamp': 0.0,
             'error': None,
         }
+
+        # DB128 Sequence_Flags cache — populated by _refresh_sequence_flags(). Read-only for callers.
+        self.seq_flags_cache = {
+            'available': False,
+            'flags': {},
+            'timestamp': 0.0,
+            'error': None,
+        }
+        self._seq_flags_next = 0.0          # monotonic time of the next DB128 read
         self._io_last_read = 0.0
 
     def update_db_configs(self, main_db_config: Dict[str, Any], camera_db_config: Dict[str, Any], robot_db_config: Dict[str, Any]):
@@ -487,6 +517,7 @@ class PLCWorker:
             'hmi_start': False,
             'hmi_stop': False,
             'hmi_reset': False,
+            'fault_reset': False,
 
             # Camera & Vision
             'camera_start': False,        # READ-ONLY (PLC → Pi)
@@ -873,6 +904,10 @@ class PLCWorker:
                     self._refresh_raw_io()
                     self._io_last_read = time.time()
 
+                # 3c. DB128 Sequence_Flags — throttled, optional (see SEQ_FLAGS_DB).
+                if time.monotonic() >= self._seq_flags_next:
+                    self._refresh_sequence_flags()
+
                 # 4. VISION HANDSHAKE STATE MACHINE
                 self._process_vision_handshake()
 
@@ -947,11 +982,13 @@ class PLCWorker:
             self.cache['hmi_stop'] = self._main_bit(data, 'hmi_stop')
             hmi_reset = self._main_bit(data, 'hmi_reset')
             self.cache['hmi_reset'] = hmi_reset
+            fault_reset = self._main_bit(data, 'fault_reset')
+            self.cache['fault_reset'] = fault_reset
 
         # Notify fault manager of hmi_reset state (rising-edge detection inside)
         try:
             from plc_integration import on_hmi_reset
-            on_hmi_reset(hmi_reset)
+            on_hmi_reset(hmi_reset or fault_reset)   # either reset clears the Pi's Invalid_Target
         except Exception:
             pass
 
@@ -1333,6 +1370,33 @@ class PLCWorker:
             self.io_cache['error'] = str(e)
             self.io_cache['timestamp'] = time.time()
             logger.debug(f"raw I/O read failed: {e}")
+
+    def _refresh_sequence_flags(self):
+        """Read DB128 Sequence_Flags (worker thread only). A failure (e.g. the DB is not on the
+        PLC yet) marks it unavailable and backs off SEQ_FLAGS_RETRY_S; it never drops the
+        connection or affects the main DB reads."""
+        try:
+            data = self.client.db_read(SEQ_FLAGS_DB, 0, SEQ_FLAGS_BYTES)
+            flags = {name: bool(get_bool(data, byte, bit)) for name, (byte, bit) in SEQ_FLAG_BITS.items()}
+            if not self.seq_flags_cache.get('available'):
+                logger.info(f"DB{SEQ_FLAGS_DB} Sequence_Flags found; reading every {SEQ_FLAGS_READ_INTERVAL_S}s")
+            self.seq_flags_cache = {'available': True, 'flags': flags,
+                                    'timestamp': time.time(), 'error': None}
+            self._seq_flags_next = time.monotonic() + SEQ_FLAGS_READ_INTERVAL_S
+        except Exception as e:
+            if self.seq_flags_cache.get('available') or self.seq_flags_cache.get('error') is None:
+                logger.info(f"DB{SEQ_FLAGS_DB} Sequence_Flags not readable ({e}); retrying every {SEQ_FLAGS_RETRY_S:.0f}s")
+            self.seq_flags_cache = {'available': False, 'flags': {},
+                                    'timestamp': time.time(), 'error': str(e)}
+            self._seq_flags_next = time.monotonic() + SEQ_FLAGS_RETRY_S
+
+    def get_sequence_flags(self) -> Dict[str, Any]:
+        """Copy of the DB128 Sequence_Flags cache, with the DB number and bit map for display."""
+        snap = dict(self.seq_flags_cache)
+        snap['flags'] = dict(snap.get('flags') or {})
+        snap['db_number'] = SEQ_FLAGS_DB
+        snap['layout'] = {name: f"{byte}.{bit}" for name, (byte, bit) in SEQ_FLAG_BITS.items()}
+        return snap
 
     def _log_io_changes(self, inputs: Dict[str, bool], outputs: Dict[str, bool]):
         """Write one 'io' event per digital input/output that changed since the last

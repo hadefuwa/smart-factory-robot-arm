@@ -41,6 +41,7 @@
         "hmi_start": { "byte": 0, "bit": 0 },
         "hmi_stop": { "byte": 0, "bit": 1 },
         "hmi_reset": { "byte": 0, "bit": 2 },
+        "fault_reset": { "byte": 0, "bit": 3 },
         "material_type": { "byte": 2 },
         "quarantined_count": { "byte": 4 },
         "defect_count": { "byte": 6 },

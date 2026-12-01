@@ -302,7 +302,7 @@ def queue_invalid_target(is_invalid: bool):
 # DB123 is either PLC-owned (e.g. system_state) or Pi-owned telemetry
 # written through its own dedicated helper elsewhere in this module.
 MAIN_DB_WRITABLE_BITS = {
-    'hmi_start', 'hmi_stop', 'hmi_reset', 'confirm_reset',
+    'hmi_start', 'hmi_stop', 'hmi_reset', 'fault_reset', 'confirm_reset',
     'conveyor1_override', 'conveyor2_override', 'linear_override',
 }
 
@@ -332,7 +332,7 @@ def write_main_db_bit(tag_name: str, value: bool) -> bool:
 
 def on_hmi_reset(reset_active: bool):
     """
-    Call this whenever the hmi_reset bit (DB123 byte 0 bit 2) changes.
+    Call this whenever the hmi_reset bit (DB123 byte 0 bit 2) or the fault_reset bit (0.3) changes.
     On a rising edge (False → True) it immediately clears the Invalid_Target fault.
     """
     global _hmi_reset_prev, _invalid_target_timer
@@ -512,6 +512,13 @@ def get_plc_io_snapshot():
     if plc_worker is None:
         return None
     return plc_worker.get_io_snapshot()
+
+
+def get_sequence_flags():
+    """Return the latest DB128 Sequence_Flags snapshot from the PLC worker, or None."""
+    if plc_worker is None:
+        return None
+    return plc_worker.get_sequence_flags()
 
 
 def is_plc_connected():

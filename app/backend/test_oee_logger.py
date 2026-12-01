@@ -45,15 +45,28 @@ class Rig:
             self.run(1, system_state=st)
         self.s[counter] += 1
         self.run(1, system_state=8)
+        # Sequence_V2 (FB21) numbering: 9 inspect/sort, 10 robot to pickup, 11 grip, then
+        # 12 to pallet, 13 drop, 14 finished; or 15 to quarantine, 16 wait for inspection,
+        # 17 pass (re-grip -> 12, 13, 14) / 18 fail (re-grip -> 20 hopper, 21 drop, 14).
+        for st in (9, 10, 11):
+            self.run(1, system_state=st)
         if quarantine:
-            self.run(1, system_state=9)
-            self.run(2, system_state=11, inspection_result=1 if quarantine == 'pass' else 2)
-            self.run(0.3, system_state=12)
+            self.run(1, system_state=15)
+            self.run(2, system_state=16, inspection_result=1 if quarantine == 'pass' else 2)
+            if quarantine == 'pass':
+                for st in (17, 12):
+                    self.run(1, system_state=st)
+                self.run(0.5, system_state=13)
+            else:
+                for st in (18, 20):
+                    self.run(1, system_state=st)
+                self.run(0.5, system_state=21)
+            self.run(0.3, system_state=14)
             self.s['inspection_result'] = 0
         else:
-            self.run(2, system_state=9)
-            self.run(1, system_state=10)
-            self.run(0.3, system_state=12)
+            self.run(1, system_state=12)
+            self.run(0.5, system_state=13)
+            self.run(0.3, system_state=14)
 
 
 class OEETest(unittest.TestCase):
@@ -85,7 +98,7 @@ class OEETest(unittest.TestCase):
         self.assertEqual(s['material_mix']['purple'], 1)
         self.assertEqual(s['material_mix']['unknown'], 1)
         self.assertAlmostEqual(s['quality'], 3 / 5)
-        self.assertTrue(13 <= s['avg_cycle_time_s'] <= 16, s['avg_cycle_time_s'])
+        self.assertTrue(13 <= s['avg_cycle_time_s'] <= 18, s['avg_cycle_time_s'])
         self.assertEqual(s['availability'], 1.0)
         self.assertGreater(s['run_time_s'], 50)
         self.assertAlmostEqual(s['performance'], min(1.0, 50 / s['run_time_s']), places=3)
@@ -159,6 +172,18 @@ class OEETest(unittest.TestCase):
         tr = log.trend(minutes=60, points=10)
         self.assertEqual(len(tr['series']), 10)
         self.assertIn('fault', [x['state'] for x in tr['timeline']])
+
+    def test_batch_complete_is_idle_and_pass_not_double_counted(self):
+        log = self.new_log()
+        log.record({'type': 'service_start', 'ts': self.t0})
+        rig = Rig(log, self.t0)
+        rig.cube('steel_count', quarantine='pass')    # 16 -> 17 counts it; the later 13 -> 14 must not
+        rig.run(20, system_state=19, pallet_full=True)   # Sequence_V2 batch complete
+        rig.run(5, system_state=0, pallet_full=False)    # close the idle segment (stopped)
+        s = log.summary('today')
+        self.assertEqual(s['total_cubes'], 1)
+        self.assertEqual(s['quarantine_pass'], 1)
+        self.assertAlmostEqual(s['state_time_s']['idle'], 20, delta=1.5)
 
     def test_service_gap_not_credited(self):
         log = self.new_log()

@@ -15,12 +15,16 @@ includes; at start-up any later events are replayed into it, and if it is missin
 unreadable it is rebuilt from all raw events. So a power cut can't lose or double count.
 
 Signals (all from DB123 "IO", which is non-optimised, so snap7 reads them):
-  System.State (DBW40)       sequence state; 2/3 = new cube cycle, 8 = material counted,
-                             9/10 -> 12 = placed, 11 -> 12 = quarantine decided, 0 = reset
+  System.State (DBW40)       sequence state, numbered as in the PLC's Sequence_V2 (FB21, 2026-12-01):
+                             2/3 = new cube cycle, 8 -> 9 = material counted, 13 -> 14 = placed
+                             in the pallet, 16 -> 17 (pass) / 18 (fail) = quarantine decided,
+                             19 = batch complete (pallet full), 0 = reset.
+                             (The old FB19 numbering was 9/10 -> 12 placed, 11 -> 12 quarantine,
+                             12 + Pallet_Full idle. Event logs recorded before the switch-over use it.)
   Cubes.Steel/Alluminium/Yellow/Purple_Count   +1 in State 8 gives the cube class
   System.Active_Fault, No_Faults, Safety_OK    fault
   Startup_Completed, Pallet.Pallet_Full        stopped / idle (blocked)
-  Inspection_Result (DBW44)  1 pass, 2 fail at the 11 -> 12 transition
+  Inspection_Result (DBW44)  1 pass, 2 fail when State 16 is left
   %Q0.6 Reject and DB124 defect_detected       camera reject (counted only around State 3)
 
 Machine states: running, idle, fault, stopped, offline (PLC not reachable).
@@ -63,8 +67,16 @@ CLASS_COUNTERS = {            # PLC cache key -> cube class
     'white_count': 'purple',   # DB123 Cubes.Purple_Count (old Pi name 'white_count')
 }
 CLASSES = ('steel', 'aluminium', 'yellow', 'purple', 'metal', 'unknown')
-WAITING_STATES = (2, 3)
-NEW_CYCLE_STATES = (1, 2, 3, 12)
+# Sequence_V2 (FB21) state numbers used by the detector.
+WAITING_STATES = (2, 3)            # gantry home / camera: waiting for a cube
+CAMERA_STATE = 3
+MATERIAL_STATE = 8                 # cube counted (class counter +1)
+INSPECT_OR_SORT_STATE = 9          # first state after the count
+DROP_IN_PALLET_STATE = 13          # 13 -> 14 = cube placed in its bay
+CUBE_FINISHED_STATE = 14
+WAIT_FOR_INSPECTION_STATE = 16     # operator inspects; Inspection_Result set here
+INSPECTION_DONE_STATES = (17, 18)  # 17 pass (re-grip -> pallet), 18 fail (re-grip -> hopper)
+BATCH_COMPLETE_STATE = 19          # pallet full, waiting for Confirm_Reset
 
 
 # ---------------------------------------------------------------------------
@@ -388,7 +400,7 @@ class Detector:
         state = int(s.get('system_state') or 0)
         if state == 0 or not s.get('system_startup_completed'):
             return 'stopped'
-        if state == 12 and s.get('pallet_full'):
+        if state == BATCH_COMPLETE_STATE and s.get('pallet_full'):
             return 'idle'
         if state in WAITING_STATES and self.waiting_since is not None \
                 and ts - self.waiting_since >= IDLE_AFTER_S:
@@ -463,7 +475,7 @@ class Detector:
             self.counters = counts
 
         # 2. latch the camera class while the PLC waits on the camera
-        if state == 3:
+        if state == CAMERA_STATE:
             self.last_state3_ts = ts
             if s.get('yellow_cube_detected'):
                 self.camera_class = 'yellow'
@@ -471,19 +483,20 @@ class Detector:
                 self.camera_class = 'purple'
             elif s.get('metal_cube_detected'):
                 self.camera_class = 'metal'
-        if state == 11:
+        if state == WAIT_FOR_INSPECTION_STATE:
             r = int(s.get('inspection_result') or 0)
             if r:
                 self.last_inspection = r
 
         # 3. sequence transitions
         if prev is not None and state != prev:
-            if prev == 8 and state in (9, 10, 11) and not self.pending:
+            if prev == MATERIAL_STATE and state == INSPECT_OR_SORT_STATE and not self.pending:
                 self._new_pending(ts, self.camera_class or 'unknown')
                 self.pending['class_from'] = 'camera'
-            if prev in (9, 10) and state in NEW_CYCLE_STATES:
+            # A passed cube is finalised at 16 -> 17, so its later 13 -> 14 finds no pending cube.
+            if prev == DROP_IN_PALLET_STATE and state == CUBE_FINISHED_STATE:
                 out += self._finalize(ts, 'placed', s)
-            elif prev == 11 and state in NEW_CYCLE_STATES:
+            elif prev == WAIT_FOR_INSPECTION_STATE and state in INSPECTION_DONE_STATES:
                 out += self._finalize(ts, 'quarantine', s)
             elif state == 0 and self.pending:
                 out += self._finalize(ts, 'aborted', s)

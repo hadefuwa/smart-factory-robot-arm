@@ -11,6 +11,9 @@ they are synthesised: each State 8 exit increments the next class counter
 (steel, aluminium, yellow, purple in turn) and each quarantine alternates
 pass / fail.
 
+State numbers follow Sequence_V2 (see oee_logger). Logs recorded while the old
+FB19 sequence ran (before the 2026-12 switch-over) will not replay correctly.
+
   python oee_replay.py --out /tmp/oee-replay /home/pi/sf2/logs/events-2026-11-26.jsonl
 """
 
@@ -60,7 +63,7 @@ def build_samples(changes, step=0.1):
                 if prev == 8:
                     s[CLASS_KEYS[n_class % 4]] += 1
                     n_class += 1
-                if new == 11:
+                if new == oee_logger.WAIT_FOR_INSPECTION_STATE:
                     n_quar += 1
                     s['inspection_result'] = 1 if n_quar % 2 else 2
                 if new == 0:

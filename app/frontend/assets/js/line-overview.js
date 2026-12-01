@@ -322,6 +322,7 @@
   // ---------------------------------------------------------------- controls
   document.querySelectorAll('[data-pulse]').forEach((btn) => btn.addEventListener('click', async () => {
     const tag = btn.dataset.pulse;
+    if (btn.dataset.confirm && !window.confirm(btn.dataset.confirm)) return;
     btn.disabled = true;
     try {
       await post('/api/plc/db123/write-bit', { tag, value: true });

@@ -272,8 +272,9 @@
       <div class="controls">
         <button class="ctl start" type="button" data-pulse="hmi_start" data-label="Start"><i class="mi">play_arrow</i>Start</button>
         <button class="ctl" type="button" data-pulse="hmi_stop" data-label="Stop"><i class="mi">stop</i>Stop</button>
-        <button class="ctl" type="button" data-pulse="hmi_reset" data-label="Reset"><i class="mi">restart_alt</i>Reset</button>
-        <button class="ctl" type="button" data-pulse="confirm_reset" data-label="Fault / pallet reset"><i class="mi">task_alt</i>Confirm reset</button>
+        <button class="ctl" type="button" data-pulse="fault_reset" data-label="Fault reset" title="Clears the faults only. The batch carries on."><i class="mi">build</i>Fault reset</button>
+        <button class="ctl" type="button" data-pulse="hmi_reset" data-label="System reset" data-confirm="System reset stops the sequence, clears the batch (cube counts and pallet) and re-homes the robot and gantry. Continue?" title="Stops the sequence, clears the batch, re-homes robot and gantry"><i class="mi">restart_alt</i>System reset</button>
+        <button class="ctl" type="button" data-pulse="confirm_reset" data-label="Batch complete confirm" title="Pallet emptied: start a new batch (State 19)"><i class="mi">task_alt</i>Confirm reset</button>
         <button class="ctl estop" type="button" id="estopBtn"><i class="mi">front_hand</i>ROBOT ARM STOP</button>
       </div>
     </section>

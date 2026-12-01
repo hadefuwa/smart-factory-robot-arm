@@ -7616,6 +7616,18 @@ def read_plc_io():
     return jsonify({'success': True, **snap})
 
 
+@app.route('/api/plc/sequence-flags', methods=['GET'])
+def read_plc_sequence_flags():
+    """DB128 Sequence_Flags: the cube results the PLC sequence shares (camera colour,
+    steel/aluminium, skip_camera, cube_dropped). 'available' is False until the PLC
+    has the DB (added 2026-12-01); read-only."""
+    from plc_integration import get_sequence_flags
+    snap = get_sequence_flags()
+    if snap is None:
+        return jsonify({'success': False, 'error': 'PLC worker not initialised'}), 503
+    return jsonify({'success': True, **snap})
+
+
 @app.route('/api/plc/db124/read', methods=['GET'])
 @app.route('/api/plc/camera/read', methods=['GET'])
 def read_camera_db_tags():
