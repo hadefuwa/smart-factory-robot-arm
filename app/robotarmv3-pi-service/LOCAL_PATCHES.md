@@ -98,3 +98,23 @@ newest waypoint still waiting in the worker's `pendingImmediateMoves` was writte
 The Flask backend (`app.py`, `_abort_arm_path` / `_hold_arm_in_place`) then writes each joint's present angle as its goal.
 Re-apply after merging Ben's `server.js` and `servoWorker.js`. Restarting `robotarmv3-pi.service` drops an unsupported arm
 (the torque heartbeat stops and the servos self-disable after about 1 s): support or park the arm first.
+
+## Tool tilts in the arm's own plane instead of rolling J4 (2026-12-02)
+
+Found on the rig: going from the Hopper (-119, -150, 100) to Quarantine (319, 20, -52) the arm twisted itself up. At Quarantine the
+Pi reported J4 = -88.6 deg and the tool tilted **54 deg sideways** (offline FK of the live joint angles, vacuum head = tool 1).
+Cause: with the 119 mm vacuum head and J5's -60 deg limit there is **no exact tool-straight-down pose** at Quarantine (radius 320 mm)
+or at most travel heights. `solveToolDownIK` returned null, and the fallback (Jacobian solver) is free to roll J4, which swings the
+tool sideways. J4 is a roll joint (axis X), not a pitch joint: only J2, J3 and J5 pitch, and tool-down needs J4 = 0, J5 = -(J2 + J3).
+
+| File | Change |
+|---|---|
+| `kinematicsService.js` `solveToolDownIK` | New optional 4th argument `pitchTiltDeg` (default 0 = the original exact solve, unchanged). It tilts the tool forward/back in the arm's vertical plane: J5 is offset by the tilt and the tool offset is rotated by it. J4 stays 0. Verified with FK. |
+| `kinematicsService.js` `solveMinPitchTiltIK` (new) | Tries 1, 2, 3 ... 45 deg (both directions) and returns the smallest tilt that is reachable and inside every joint limit, nearest the seed. `null` if even 45 deg is not enough. |
+| `inverseKinematics`, `computeLinearPath` | When the exact tool-down solve fails, try `solveMinPitchTiltIK` before the numerical / Jacobian fallback (which is still there for the rest). |
+
+Result (vacuum head, offline): Quarantine needs about 10 deg of tilt with J4 = 0, instead of 54 deg with J4 = -88. Travel at Z = 200 needs
+up to about 44 deg at full reach (radius 320), about 26 deg at mid reach. Highest Z by radius, tool exactly down / within 15 deg / within 30 deg:
+r120 152/180/212, r160 136/174/214, r200 110/162/208, r240 70/138/194, r280 -6/102/172, r320 none/38/136. To tilt less, lower the lift
+height (`Robot_Positions.Clearance_Z`) or move the taught points nearer the base.
+Tests: `node pitchTilt.test.js` (no arm). Re-apply after merging Ben's `kinematicsService.js`. Not yet seen on the arm.

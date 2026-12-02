@@ -691,8 +691,11 @@ class RobotKinematics {
      * @param {Array<number>} [seedAngles] - Current joint angles (degrees)
      * @returns {Array<number>|null} Joint angles in degrees
      */
-    solveToolDownIK(targetPose, orientation, seedAngles) {
+    solveToolDownIK(targetPose, orientation, seedAngles, pitchTiltDeg = 0) {
         if (this.joints.length !== 6) return null;
+        // LOCAL PATCH (SF2, 2026-12-02): pitchTiltDeg tilts the tool forward/back in the arm's own vertical plane
+        // (J2, J3 and J5 only; J4 stays 0). 0 is the original exact tool-straight-down solve.
+        const psi = pitchTiltDeg * Math.PI / 180;
         const [j1, j2, j3, j4, j5, j6] = this.joints;
         const seed = (Array.isArray(seedAngles) && seedAngles.length === 6)
             ? seedAngles.map((a) => (typeof a === 'number' && isFinite(a)) ? a : 0)
@@ -754,7 +757,9 @@ class RobotKinematics {
             }
             const tool = this.getActiveEndTool();
             if (tool) T = multiplyMatrices(T, originToMatrix(tool.origin));
-            const tip = positionFromMatrix(T);
+            const tip0 = positionFromMatrix(T);
+            const cp = Math.cos(-psi), sp = Math.sin(-psi);
+            const tip = { x: tip0.x * cp + tip0.z * sp, y: tip0.y, z: -tip0.x * sp + tip0.z * cp };
             const lateral = sideOffset + tip.y;
 
             const rho = Math.hypot(tx, ty);
@@ -778,7 +783,7 @@ class RobotKinematics {
                         wrap(phi2 / s2 * toDeg - zeroOffset(j2)),
                         wrap(phi3 / s3 * toDeg - zeroOffset(j3)),
                         wrap(-zeroOffset(j4)),
-                        wrap(-(phi2 + phi3) / s5 * toDeg - zeroOffset(j5)),
+                        wrap((-(phi2 + phi3) + psi) / s5 * toDeg - zeroOffset(j5)),
                         j6Deg
                     ];
                     if (angles.every((ang, i) => withinLimits(ang, this.joints[i]))) {
@@ -794,7 +799,9 @@ class RobotKinematics {
             const fk = this.forwardKinematics(angles);
             const p = fk.position;
             const posErr = Math.hypot(p.x - targetPose.x, p.y - targetPose.y, p.z - targetPose.z);
-            return posErr < 0.5 && toolZAxisFromMatrix(fk.rotation).z < -0.99996; // 0.5 mm, ~0.5 deg
+            if (psi === 0) return posErr < 0.5 && toolZAxisFromMatrix(fk.rotation).z < -0.99996; // 0.5 mm, ~0.5 deg
+            const tiltErr = Math.abs(Math.acos(Math.max(-1, Math.min(1, -toolZAxisFromMatrix(fk.rotation).z))) - Math.abs(psi));
+            return posErr < 0.5 && tiltErr < 0.01;
         };
         const pickNearest = (j6Deg) => {
             const valid = solveForJ6(j6Deg).filter(verify);
@@ -820,6 +827,26 @@ class RobotKinematics {
         return best;
     }
 
+    /**
+     * LOCAL PATCH (SF2, 2026-12-02). Tool-down is not reachable everywhere (the vacuum head is long, J5 stops at -60 deg).
+     * Where it is not, the numerical solver used to roll J4 and swing the tool sideways. This finds instead the pose with the
+     * SMALLEST forward/back tilt in the arm's own vertical plane, with J4 held at 0 (J2, J3 and J5 only), nearest the seed.
+     * Returns joint angles in degrees, or null when even maxTiltDeg is not enough (callers then fall back as before).
+     */
+    solveMinPitchTiltIK(targetPose, orientation, seedAngles, maxTiltDeg = 45) {
+        const seed = (Array.isArray(seedAngles) && seedAngles.length === 6) ? seedAngles : [0, 0, 0, 0, 0, 0];
+        const travel = (angles) => angles.reduce((sum, ang, i) => sum + Math.abs(ang - seed[i]), 0);
+        for (let tilt = 1; tilt <= maxTiltDeg; tilt++) {
+            let best = null;
+            for (const sign of [1, -1]) {
+                const sol = this.solveToolDownIK(targetPose, orientation, seed, sign * tilt);
+                if (sol && (!best || travel(sol) < travel(best))) best = sol;
+            }
+            if (best) return best;
+        }
+        return null;
+    }
+
     inverseKinematics(targetPose, initialAngles) {
         if (!this.isConfigured()) throw new Error('URDF not loaded');
         if (!targetPose || typeof targetPose.x !== 'number' || typeof targetPose.y !== 'number' || typeof targetPose.z !== 'number') {
@@ -840,6 +867,8 @@ class RobotKinematics {
         if (hasOrientationTarget && desiredToolZ.z < -0.999999) {
             const exact = this.solveToolDownIK(targetPose, targetPose.orientation, initialAngles);
             if (exact) return exact;
+            const tilted = this.solveMinPitchTiltIK(targetPose, targetPose.orientation, initialAngles);
+            if (tilted) return tilted;
         }
 
         const angles = [];
@@ -1284,6 +1313,13 @@ class RobotKinematics {
                 if (exact) {
                     steps.push(exact.slice());
                     prevAngles = exact;
+                    continue;
+                }
+                // SF2 patch: no tool-down pose here, so tilt in the arm's plane (J4 stays 0) instead of the Jacobian fallback
+                const tilted = this.solveMinPitchTiltIK(wp, desiredOrientation, prevAngles);
+                if (tilted) {
+                    steps.push(tilted.slice());
+                    prevAngles = tilted;
                     continue;
                 }
             }
